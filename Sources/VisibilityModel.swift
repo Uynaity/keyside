@@ -1,0 +1,35 @@
+/// 决定悬浮窗是否展示。规则见 docs/development.md 2.1 节。
+struct VisibilityModel {
+    enum Mode { case auto, manual }
+
+    var mode: Mode = .auto
+    var isShuangpin = false
+    var isSecure = false
+    private(set) var target: Int?
+    private(set) var dismissedTarget: Int?   // 被临时隐藏的输入目标
+    private(set) var isForced = false        // 手动展示中
+
+    private var autoEligible: Bool { mode == .auto && target != nil && isShuangpin && !isSecure }
+    private var autoVisible: Bool { autoEligible && target != dismissedTarget }
+    var isVisible: Bool { isForced || autoVisible }
+
+    mutating func setTarget(_ new: Int?) {
+        guard new != target else { return }
+        if target != nil { isForced = false }   // 从“没有目标”变为“有目标”时保留手动展示
+        dismissedTarget = nil
+        target = new
+    }
+
+    mutating func appSwitched() { isForced = false }
+
+    mutating func hotKeyPressed() {
+        if isVisible {
+            if autoVisible { dismissedTarget = target }
+            isForced = false
+        } else if autoEligible {
+            dismissedTarget = nil
+        } else {
+            isForced = true
+        }
+    }
+}

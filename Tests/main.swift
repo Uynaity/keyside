@@ -1,0 +1,241 @@
+// 自动测试：键位数据，以及悬浮窗和快捷键的行为。用 ./test.sh 运行。
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+
+var failures = 0
+func check(_ ok: Bool, _ name: String) {
+    print(ok ? "  ok  " : " FAIL ", name)
+    if !ok { failures += 1 }
+}
+func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+// MARK: 键位数据
+
+let keys = Keymap.rows.flatMap(\.keys)
+check(Set(keys.map(\.letter)) == Set("ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)) && keys.count == 26, "26 个字母各出现一次")
+let finals = keys.flatMap(\.finals)
+check(Set(finals).count == finals.count, "韵母没有重复")
+
+func encode(_ pinyin: String) -> String? {
+    let two = String(pinyin.prefix(2))
+    let initial = ["zh", "ch", "sh"].contains(two) ? two : String(pinyin.prefix(1))
+    let first = keys.first { $0.initial == initial }?.letter.lowercased() ?? initial
+    guard let last = keys.first(where: { $0.finals.contains(String(pinyin.dropFirst(initial.count))) }) else { return nil }
+    return first + last.letter.lowercased()
+}
+// 与开发文档 7.2 节相同，已在 macOS 双拼里实测
+let cases = "niu nq jia jw gua gw de de guan gr xue xt lüe lt ming my kuai ky tu tu shi ui ni ni chi ii bo bo guo go cun cp ba ba dong ds xiong xs liang ld guang gd men mf leng lg mang mh san sj hao hk lai ll hei hz xie xx xiao xc zhu vu shui uv nü nv dou db lin ln tian tm".split(separator: " ").map(String.init)
+let wrong = stride(from: 0, to: cases.count, by: 2).filter { encode(cases[$0]) != cases[$0 + 1] }.map { cases[$0] }
+check(cases.count == 72 && wrong.isEmpty, "36 个音节的编码正确 \(wrong)")
+
+// MARK: 展示规则
+
+func model(_ mode: VisibilityModel.Mode = .auto, shuangpin: Bool = true, target: Int? = 1) -> VisibilityModel {
+    var m = VisibilityModel()
+    m.mode = mode; m.isShuangpin = shuangpin; m.setTarget(target)
+    return m
+}
+var m = model()
+check(m.isVisible, "自动模式：双拼且有输入目标时展示")
+m.isShuangpin = false
+check(!m.isVisible, "自动模式：切走双拼后隐藏")
+check(!model(target: nil).isVisible, "自动模式：没有输入目标时不展示")
+m = model(); m.isSecure = true
+check(!m.isVisible, "自动模式：密码框不展示")
+m = model(); m.hotKeyPressed()
+check(!m.isVisible, "自动模式：按快捷键临时隐藏")
+m.hotKeyPressed()
+check(m.isVisible && !m.isForced, "自动模式：再按恢复")
+m.hotKeyPressed(); m.setTarget(2)
+check(m.isVisible, "临时隐藏只对当前输入目标有效")
+m = model(shuangpin: false); m.hotKeyPressed()
+check(m.isVisible, "自动模式：全拼时按快捷键仍可展示")
+m.isShuangpin = true; m.hotKeyPressed()
+check(!m.isVisible, "手动展示后切到双拼，按一次就隐藏")
+m = model(.manual)
+check(!m.isVisible, "手动模式：不自动展示")
+m.hotKeyPressed()
+check(m.isVisible, "手动模式：按快捷键展示")
+m.setTarget(nil)
+check(!m.isVisible, "手动模式：失去焦点后隐藏")
+m = model(.manual, target: nil); m.hotKeyPressed(); m.setTarget(5)
+check(m.isVisible, "没有目标时展示，点进输入控件后保留")
+m.appSwitched()
+check(!m.isVisible, "切换 app 后隐藏")
+
+// MARK: 位置计算（AppKit 坐标，y 轴向上）
+
+let screen = CGRect(x: 0, y: 0, width: 1733, height: 1130)
+let size = CGSize(width: 496, height: 160)
+func place(_ a: Anchors, _ s: CGRect = screen) -> (panel: CGRect, zone: Placement.Zone)? {
+    Placement.avoidZone(a, screen: s).map { (CGRect(origin: Placement.origin(size: size, zone: $0, screen: s), size: size), $0) }
+}
+func clear(_ a: Anchors, _ s: CGRect = screen) -> Bool {
+    guard let (p, z) = place(a, s) else { return false }
+    return s.contains(p) && !p.intersects(z.rect) && [a.caret, a.candidate].allSatisfy { $0.map { !p.intersects($0) } ?? true }
+}
+let chat = Anchors(caret: CGRect(x: 644, y: 343, width: 1, height: 16), control: CGRect(x: 586, y: 290, width: 541, height: 74))
+check(clear(chat) && place(chat)!.panel.minY > chat.control!.maxY, "聊天输入控件：放在上方，不遮挡")
+check(place(chat)!.panel.minX == 586, "小控件：与控件左边缘对齐")
+let bottom = Anchors(caret: CGRect(x: 400, y: 10, width: 1, height: 20), control: CGRect(x: 320, y: 5, width: 1170, height: 27))
+check(clear(bottom) && place(bottom)!.panel.minY >= 10 + 20 + 6 + 28, "屏幕底部：为翻到上方的候选词留出位置")
+let top = Anchors(control: CGRect(x: 266, y: 1095, width: 1218, height: 24))
+check(clear(top) && place(top)!.panel.maxY < 1095 - 34, "屏幕顶部（地址栏）：放在候选词下方")
+let editor = CGRect(x: 200, y: 50, width: 1400, height: 1000)
+let line = Anchors(caret: CGRect(x: 900, y: 600, width: 1, height: 18), control: editor)
+check(clear(line) && place(line)!.panel.minY >= 618, "大编辑区：放在光标行上方")
+let word = Anchors(candidate: CGRect(x: 477, y: 809, width: 397, height: 28), window: CGRect(x: 347, y: 0, width: 623, height: 986))
+check(clear(word) && place(word)!.zone.level == .candidate && place(word)!.panel.minY >= 809 + 28 + 6 + 22, "Word：按候选词窗口定位，不遮挡光标行")
+let left = CGRect(x: -1920, y: 0, width: 1920, height: 1055)
+let external = Anchors(caret: CGRect(x: -100, y: 500, width: 1, height: 18), control: CGRect(x: -1900, y: 0, width: 1900, height: 1000))
+check(clear(external, left), "外接显示器（负坐标）：不越出屏幕")
+check(Placement.avoidZone(Anchors(control: editor), screen: screen) == nil, "只知道大编辑区边框时，退到窗口右上角")
+check(Placement.corner(size: size, of: nil, screen: screen) == CGPoint(x: 1221, y: 954), "没有窗口时放在屏幕右上角")
+let tiny = CGRect(x: 0, y: 0, width: 520, height: 200)
+let squeezed = Anchors(caret: CGRect(x: 100, y: 90, width: 1, height: 18), control: CGRect(x: 0, y: 80, width: 520, height: 40))
+check(tiny.contains(place(squeezed, tiny)!.panel), "四边都放不下时仍在屏幕内")
+
+func follow(_ a: Anchors, from b: Anchors) -> (moves: Bool, dy: CGFloat, dx: CGFloat) {
+    let (p, z) = place(b)!
+    var next = Placement.avoidZone(a, screen: screen)!
+    next.anchorX = z.anchorX
+    let o = Placement.origin(size: size, zone: next, screen: screen)
+    return (Placement.shouldMove(from: p, to: o, zone: next), o.y - p.minY, o.x - p.minX)
+}
+func row(_ y: CGFloat, x: CGFloat = 900) -> Anchors { Anchors(caret: CGRect(x: x, y: y, width: 1, height: 18), control: editor) }
+var f = follow(row(564, x: 210), from: row(600))
+check(f.moves && f.dy == -36 && f.dx == 0, "换行后跟着向下移动，横向不动")
+check(!follow(row(600, x: 1000), from: row(600)).moves, "同一行内打字时不动")
+check(!follow(row(596), from: row(600)).moves, "几个点的误差不抖动")
+let wordNext = Anchors(candidate: CGRect(x: 477, y: 737, width: 397, height: 28), window: word.window)
+f = follow(wordNext, from: word)
+check(f.moves && f.dy == -72, "Word：按候选词窗口向下跟随")
+let clicked = Anchors(control: editor, window: editor, remembered: CGRect(x: 500, y: 400, width: 1, height: 22))
+check(clear(clicked) && place(clicked)!.zone.level == .remembered && place(clicked)!.panel.minY >= 422, "拿不到光标时按点击的行定位")
+
+// MARK: 光标矩形过滤（来自里程碑 1 的真实数据，左上角为原点）
+
+let wechat = CGRect(x: 586, y: 805, width: 541, height: 74)
+check(CaretRules.normalize(CGRect(x: 0, y: 0, width: 1, height: 0), control: wechat) == nil, "过滤微信的空矩形")
+check(CaretRules.normalize(CGRect(x: 0, y: 1169, width: 0, height: 0), control: wechat) == nil, "过滤 Chromium 的错误坐标")
+check(CaretRules.normalize(CGRect(x: 588, y: 850, width: 509, height: 16), control: wechat) == CGRect(x: 586, y: 850, width: 1, height: 16), "整行矩形只取纵向位置")
+check(CaretRules.normalize(CGRect(x: 510, y: 1080, width: 0, height: 23), control: CGRect(x: 355, y: 1078, width: 1135, height: 27)) != nil, "接受宽度为 0 的光标")
+check(WindowScanner.isCandidate(layer: 20, bounds: CGRect(x: 477, y: 331, width: 397, height: 28)), "识别候选词窗口")
+check(!WindowScanner.isCandidate(layer: 20, bounds: CGRect(x: 0, y: 0, width: 1800, height: 1169)), "不把全屏浮层当成候选词窗口")
+
+let chromeMain = CGRect(x: 0, y: 0, width: 1733, height: 1130), dropdown = CGRect(x: 207, y: 727, width: 1319, height: 418)
+check(WindowScanner.host(of: CGRect(x: 279, y: 1095, width: 10, height: 24), in: [dropdown, chromeMain]) == chromeMain, "Chrome 的下拉建议不算换窗口")
+
+// MARK: 行为
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let controller = AppController()
+// 测试不进入 app.run()，系统不会发启动通知，所以直接调用
+controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+// 测试期间用户可能切换 app，这会按设计取消手动展示，所以不接收真实的切换通知
+NSWorkspace.shared.notificationCenter.removeObserver(controller)
+spin(0.5)
+
+func pressHotKey() {
+    var event: EventRef?
+    CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, 0, &event)
+    SendEventToEventTarget(event, GetApplicationEventTarget())
+    spin(0.3)
+}
+let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
+check(controller.hotKey != nil, "⌃⌥K 注册成功")
+check(!controller.panel.isVisible, "启动时不展示")
+pressHotKey()
+check(controller.panel.isVisible, "按快捷键后展示")
+check(!app.isActive && !controller.panel.isKeyWindow, "展示时没有获取焦点")
+check(NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore, "前台 app 不变")
+check(controller.panel.ignoresMouseEvents, "点击穿透")
+check(controller.panel.frame.size == CGSize(width: 496, height: 160), "尺寸为 496×160")
+check(NSScreen.screens.contains { $0.visibleFrame.contains(controller.panel.frame) }, "完整位于屏幕可见区域内")
+let inside = CGPoint(x: controller.panel.frame.midX, y: controller.panel.frame.midY)
+controller.panel.updateHover(mouse: inside); spin(0.4)
+check(abs(controller.panel.alphaValue - 0.25) < 0.01, "鼠标移到上面时变为 25% 不透明度")
+controller.panel.updateHover(mouse: CGPoint(x: inside.x, y: controller.panel.frame.minY - 20)); spin(0.4)
+check(controller.panel.alphaValue == 1, "鼠标移开后恢复")
+pressHotKey()
+check(!controller.panel.isVisible, "再按一次后隐藏")
+pressHotKey()
+controller.perform(NSSelectorFromString("appActivated"))
+check(!controller.panel.isVisible, "切换 app 后隐藏")
+check(HotKey(.standard) {} == nil, "快捷键被占用时返回 nil")
+
+// MARK: 修改快捷键
+
+func key(_ code: Int, _ flags: NSEvent.ModifierFlags, _ chars: String = "") -> NSEvent {
+    NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                     characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: UInt16(code))!
+}
+let j = Shortcut(event: key(kVK_ANSI_J, [.control, .shift], "J"))
+check(j.display == "⌃⇧J" && j.modifiers == controlKey | shiftKey, "录制并显示组合键 \(j.display)")
+check(j.problem == nil, "⌃⇧J 可用")
+check(Shortcut(event: key(kVK_ANSI_C, .command, "c")).problem != nil, "拒绝只有 ⌘ 的组合，避免抢走 ⌘C")
+check(Shortcut(event: key(kVK_ANSI_A, [], "a")).problem != nil, "拒绝单个字母")
+check(Shortcut(event: key(kVK_F6, [])).display == "F6" && Shortcut(event: key(kVK_F6, [])).problem == nil, "允许单独的功能键")
+check(Shortcut(event: key(kVK_Space, .control, " ")).problem != nil, "拒绝系统占用的 ⌃空格（切换输入法）")
+
+let store = UserDefaults(suiteName: "shuangpin-tests")!
+check(Shortcut.load(from: store) == .standard, "没有保存过时用默认快捷键")
+j.save(to: store)
+check(Shortcut.load(from: store) == j, "保存后能读回")
+store.removePersistentDomain(forName: "shuangpin-tests")
+
+var errors: [String] = []
+controller.showError = { title, _ in errors.append(title) }
+controller.apply(j)
+check(controller.shortcut == j && errors.isEmpty && HotKey(j) {} == nil, "换成新快捷键并注册")
+var released: HotKey? = HotKey(.standard) {}
+check(released != nil, "旧快捷键已释放")
+controller.apply(.standard)
+check(controller.shortcut == j && controller.hotKey != nil && errors.count == 1, "新快捷键被占用时提示并保留原来的")
+released = nil
+pressHotKey()
+check(controller.panel.isVisible, "换快捷键后仍能展示")
+controller.panel.hide()
+UserDefaults.standard.removeObject(forKey: "shortcut")
+
+let field = RecorderField(shortcut: .standard)
+var reported: Shortcut?
+field.onChange = { reported = $0 }
+check(field.performKeyEquivalent(with: key(kVK_ANSI_J, [.control, .shift], "J")) && reported == j, "录制框能接到组合键")
+check(!field.performKeyEquivalent(with: key(kVK_Escape, [])) && reported == j, "Esc 留给取消按钮")
+
+// MARK: 外观截图
+
+if let dir = CommandLine.arguments.dropFirst().first {
+    for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        let panel = controller.panel
+        panel.appearance = NSAppearance(named: appearance)
+        let view = panel.contentView!
+        view.layoutSubtreeIfNeeded()
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/keymap-\(name).png"))
+    }
+}
+
+if let dir = CommandLine.arguments.dropFirst().first {
+    let (alert, field) = ShortcutRecorder.makeAlert(current: .standard)
+    field.record(key(kVK_ANSI_C, .command, "c"))
+    alert.window.appearance = NSAppearance(named: .aqua)
+    alert.layout()
+    let view = alert.window.contentView!
+    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: rep)
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/recorder.png"))
+    let bar = NSImage(size: NSSize(width: 72, height: 18), flipped: false) { _ in
+        NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 72, height: 18).fill()
+        NSImage.menuBarIcon.draw(in: NSRect(x: 9, y: 0, width: 18, height: 18)); return true
+    }
+    try! bar.tiffRepresentation!.write(to: URL(fileURLWithPath: "\(dir)/menubar.tiff"))
+    check(!alert.buttons[0].isEnabled, "组合不可用时不能保存")
+}
+
+print(failures == 0 ? "全部通过" : "\(failures) 项失败")
+exit(failures == 0 ? 0 : 1)

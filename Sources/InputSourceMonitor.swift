@@ -8,7 +8,7 @@ final class InputSourceMonitor: NSObject {
     static var isShuangpin: Bool {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let p = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return false }
-        return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String == "com.apple.inputmethod.SCIM.Shuangpin"
+        return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String == SystemIME.shuangpinID
     }
 
     func start() {

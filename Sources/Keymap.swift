@@ -1,31 +1,36 @@
 /// 键位图上的一个键帽。
 struct Keycap {
-    let letter: String
-    let initial: String?   // 只有 zh、ch、sh 与字母不同，需要标出
+    let key: Character
+    let initial: String?   // 与字母不同时才标出
     let finals: [String]
-
-    init(_ letter: String, _ finals: String..., initial: String? = nil) {
-        self.letter = letter
-        self.initial = initial
-        self.finals = finals
-    }
 }
 
-/// 自然码键位。每排的 offset 是相对第一排的右移量，单位为键宽，与 MacBook 键盘一致。
-enum Keymap {
-    static let rows: [(offset: Double, keys: [Keycap])] = [
-        (0, [
-            Keycap("Q", "iu"), Keycap("W", "ia", "ua"), Keycap("E", "e"), Keycap("R", "uan"),
-            Keycap("T", "ue", "üe"), Keycap("Y", "ing", "uai"), Keycap("U", "u", initial: "sh"),
-            Keycap("I", "i", initial: "ch"), Keycap("O", "o", "uo"), Keycap("P", "un"),
-        ]),
-        (0.25, [
-            Keycap("A", "a"), Keycap("S", "ong", "iong"), Keycap("D", "iang", "uang"), Keycap("F", "en"),
-            Keycap("G", "eng"), Keycap("H", "ang"), Keycap("J", "an"), Keycap("K", "ao"), Keycap("L", "ai"),
-        ]),
-        (0.75, [
-            Keycap("Z", "ei"), Keycap("X", "ie"), Keycap("C", "iao"), Keycap("V", "ui", "ü", initial: "zh"),
-            Keycap("B", "ou"), Keycap("N", "in"), Keycap("M", "ian"),
-        ]),
+/// 键位图：把双拼方案排到键盘上。
+struct Keymap {
+    struct Row {
+        let offset: Double   // 相对第一排的右移量，单位为键宽
+        let keycaps: [Keycap]
+    }
+
+    let rows: [Row]
+
+    /// 最宽一排的右端，单位为键宽
+    var columns: Double { rows.map { $0.offset + Double($0.keycaps.count) }.max() ?? 0 }
+
+    init(_ scheme: Scheme) {
+        rows = Self.keyboard.map { offset, keys in
+            // 字母键总是展示；分号键只在方案用到它时展示（例如微软双拼）
+            let shown = keys.filter { $0.isLetter || scheme.finals[$0] != nil }
+            return Row(offset: offset, keycaps: shown.map {
+                Keycap(key: $0, initial: scheme.initials[$0], finals: scheme.finals[$0] ?? [])
+            })
+        }
+    }
+
+    /// 字母区的排列和错位，各型号 MacBook 相同
+    private static let keyboard: [(offset: Double, keys: String)] = [
+        (0, "QWERTYUIOP"),
+        (0.25, "ASDFGHJKL;"),
+        (0.75, "ZXCVBNM"),
     ]
 }

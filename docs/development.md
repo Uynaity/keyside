@@ -132,11 +132,20 @@ Swift + AppKit，键位图用 SwiftUI 绘制，不引入第三方依赖。
 | `HotKey` | 注册全局快捷键 |
 | `VisibilityModel` | 按 2.1 的规则决定是否展示，纯逻辑 |
 | `Placement` | 按 2.2 的规则计算位置，纯函数 |
+| `RowMemory` | 记住每个 app 上次打字或点击的那一行，纯逻辑 |
+| `Scheme`、`Keymap` | 双拼方案的数据，以及把它排到键盘上 |
 | `OverlayPanel`、`KeymapView` | 悬浮窗和键位图 |
+| `SystemIME` | 系统简体双拼的 ID 和候选词窗口的特征，macOS 更新后先核对这里 |
 | `Shortcut`、`ShortcutRecorder` | 快捷键的检查、保存和录制 |
-| `AppController` | 串起以上模块，管理菜单和偏好 |
+| `StatusMenu` | 菜单栏图标和菜单 |
+| `SystemServices` | 辅助功能权限和开机启动 |
+| `AppController` | 串起以上模块 |
 
-`VisibilityModel` 和 `Placement` 不依赖系统 API，可以直接写单元测试。
+`VisibilityModel`、`Placement`、`RowMemory` 和 `Keymap` 不读取系统状态，可以直接写单元测试。
+
+**新增双拼方案**：在 `Sources/Scheme.swift` 里加一个 `Scheme` 静态值，在 `Tests/main.swift` 里调用 `checkScheme` 核对，再把 `AppController` 里的 `.ziranma` 换成它。键位图的排列和悬浮窗尺寸会自动适应，包括用到分号键的方案。目前没有让用户选择方案的界面。
+
+**不同型号的 Mac**：位置只按屏幕可见区域、输入控件和悬浮窗尺寸计算，不区分型号。最低系统版本和处理器架构在 `toolchain.sh` 里统一设置。
 
 ### 4.1 展示状态
 
@@ -220,7 +229,7 @@ Electron app 默认不暴露界面元素，要先把 app 元素的 `AXManualAcce
 
 - 只需要“辅助功能”权限（部分系统译名为“无障碍”，在“隐私与安全”里）。用 `AXIsProcessTrustedWithOptions` 检查并引导授权。
 - 不开启 App Sandbox。
-- 系统按代码签名记住授权。临时签名（ad-hoc）每次重新编译都会变，授权随之失效，而且旧条目的开关仍可能显示为打开。所以用登录钥匙串里的自签名证书“Shuangpin Local Signing”签名（2026-12-28 创建，有效期 10 年，只用于本机），`build.sh` 会自动使用。证书缺失时退回临时签名。
+- 系统按代码签名记住授权。临时签名（ad-hoc）每次重新编译都会变，授权随之失效，而且旧条目的开关仍可能显示为打开。所以用登录钥匙串里的自签名证书“Shuangpin Local Signing”签名（2026-12-28 创建，有效期 10 年，只用于本机），`build.sh` 会自动使用，也可以用环境变量 `SIGN_ID` 指定别的证书。证书缺失时退回临时签名。
 - 用命令行工具编译，不需要打开 Xcode。
 
 开机启动用 `SMAppService.mainApp`，其余偏好存 `UserDefaults`。
@@ -295,6 +304,7 @@ Electron app 默认不暴露界面元素，要先把 app 元素的 `AXManualAcce
 - `VisibilityModel`：2.1 的两种模式、快捷键的四种情况、目标改变和切换 app 时的清理。
 - `Placement`：上方放得下、上方放不下、屏幕底部的聊天输入控件、大编辑区、四边都放不下、外接显示器在主屏左侧（坐标为负）。
 - `Shortcut`：显示名、可用性检查、保存和读取，以及换快捷键时旧的被释放、失败时保留原来的。
+- `RowMemory`：每个 app 各记一行，窗口平移时跟随，换窗口后失效。
 - 键位数据：26 个键都有定义，韵母没有重复，下表每个字都能推出对应编码。
 
 ### 7.2 键位核对用例

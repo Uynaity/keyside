@@ -14,9 +14,15 @@ final class Diagnostics {
         self.file = file
     }
 
-    func record(app: String?, role: String?, target: Int?, trusted: Bool, shuangpin: Bool, level: Placement.Level?, anchors a: Anchors, panel: CGRect?) {
+    func record(app: String?, role: String?, target: Int?, trusted: Bool, shuangpin: Bool,
+                level: Placement.Level?, anchors a: Anchors, panel: CGRect?) {
         func s(_ r: CGRect?) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))" } ?? "-" }
-        let line = "trusted=\(trusted) app=\(app ?? "-") role=\(role ?? "-") target=\(target.map(String.init) ?? "-") shuangpin=\(shuangpin) level=\(level?.rawValue ?? "hidden") caret=\(s(a.caret)) control=\(s(a.control)) candidate=\(s(a.candidate)) window=\(s(a.window)) remembered=\(s(a.remembered)) panel=\(s(panel))"
+        let line = [
+            "trusted=\(trusted)", "app=\(app ?? "-")", "role=\(role ?? "-")", "target=\(target.map(String.init) ?? "-")",
+            "shuangpin=\(shuangpin)", "level=\(level?.rawValue ?? "hidden")",
+            "caret=\(s(a.caret))", "control=\(s(a.control))", "candidate=\(s(a.candidate))",
+            "window=\(s(a.window))", "remembered=\(s(a.remembered))", "panel=\(s(panel))",
+        ].joined(separator: " ")
         guard line != last else { return }
         last = line
         file.write(Data(String(format: "%.1f ", Date().timeIntervalSince(started)).utf8) + Data((line + "\n").utf8))

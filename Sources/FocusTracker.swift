@@ -21,11 +21,14 @@ final class FocusTracker {
     private let queue = DispatchQueue(label: "focus-tracker")
     private var pid: pid_t = 0                 // 主线程
     private var isElectron = false             // 主线程
-    private var isWord = false                 // 主线程
-    private var word: (root: AXUIElement, text: AXUIElement)?   // 专用队列：Word 当前窗口里真正的正文元素
+    private var reportsContainer = false       // 主线程，见 containerFocusApps
+    private var containerText: (root: AXUIElement, text: AXUIElement)?   // 专用队列：当前容器里真正的正文元素
     private var isRefreshing = false, needsRefresh = false
     private var observer: AXObserver?
     private var enabledPIDs = Set<pid_t>()     // 主线程，退出时还原
+
+    /// 有时把焦点报成外层容器、而不是正文元素的 app
+    private static let containerFocusApps: Set = ["com.microsoft.Word"]
 
     init() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25) }
 
@@ -35,44 +38,52 @@ final class FocusTracker {
         detach()
         pid = app.processIdentifier
         isElectron = app.bundleURL.map(Self.isElectron) ?? false
-        isWord = app.bundleIdentifier == "com.microsoft.Word"
-        guard AXIsProcessTrusted() else { return }
+        reportsContainer = app.bundleIdentifier.map(Self.containerFocusApps.contains) ?? false
+        guard AccessibilityPermission.isGranted else { return }
         observe(pid: pid, attempt: 1)
         refresh()
-        // 刚激活的 app 可能还没准备好界面元素
-        for delay in [0.3, 1, 2.5] {
-            let expected = pid
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                if self?.pid == expected { self?.refresh() }
-            }
-        }
+        refresh(pid: pid, after: [0.3, 1, 2.5])   // 刚激活的 app 可能还没准备好界面元素
     }
 
     func refresh() {
-        guard pid != 0, AXIsProcessTrusted() else { return }
+        guard pid != 0, AccessibilityPermission.isGranted else { return }
         if isRefreshing { needsRefresh = true; return }
         isRefreshing = true
-        let pid = pid, isWord = isWord
-        if isElectron, enablesElectron, enabledPIDs.insert(pid).inserted {
-            queue.async { [self] in
-                let responded = Self.setElementsExposed(pid, true)
-                DispatchQueue.main.async { [self] in
-                    // 有些 app 要过两三秒才给出界面元素；app 刚启动时还不响应，1 秒后重试
-                    for delay in responded ? [1, 2.5, 4] : [1] {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
-                            if !responded { enabledPIDs.remove(pid) }
-                            if self.pid == pid { refresh() }
-                        }
-                    }
-                }
-            }
-        }
+        let pid = pid, reportsContainer = reportsContainer
+        // 要排在读取之前，两者在同一个串行队列上
+        if isElectron, enablesElectron, enabledPIDs.insert(pid).inserted { exposeElements(of: pid) }
         queue.async { [self] in   // 与 app 同生命周期
-            let snapshot = isWord ? readWord(pid: pid) : Self.read(pid: pid)
+            let snapshot = reportsContainer ? readThroughContainer(pid: pid) : Self.read(pid: pid)
             DispatchQueue.main.async { [self] in
                 isRefreshing = false
                 if pid == self.pid { onSnapshot?(snapshot) }
                 if needsRefresh { needsRefresh = false; refresh() }
+            }
+        }
+    }
+
+    /// 过一会儿再读，期间切走了就不读。
+    private func refresh(pid: pid_t, after delays: [TimeInterval]) {
+        for delay in delays {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                if self?.pid == pid { self?.refresh() }
+            }
+        }
+    }
+
+    private func exposeElements(of pid: pid_t) {
+        queue.async { [self] in
+            let responded = Self.setElementsExposed(pid, true)
+            DispatchQueue.main.async { [self] in
+                if responded {
+                    refresh(pid: pid, after: [1, 2.5, 4])   // 有些 app 要过两三秒才给出界面元素
+                } else {
+                    // app 刚启动时还不响应，1 秒后重试
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+                        enabledPIDs.remove(pid)
+                        if self.pid == pid { refresh() }
+                    }
+                }
             }
         }
     }
@@ -145,25 +156,30 @@ final class FocusTracker {
         s.element = e
         s.role = attribute(e, kAXRoleAttribute) as? String ?? "-"
         s.isSecure = attribute(e, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
-        var writable: DarwinBoolean = false
-        AXUIElementIsAttributeSettable(e, kAXSelectedTextRangeAttribute as CFString, &writable)
-        s.isEditable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(s.role) || writable.boolValue
+        s.isEditable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(s.role)
+            || isSettable(e, kAXSelectedTextRangeAttribute)
         guard s.isEditable else { return s }
         s.control = frame(e)
         if !s.isSecure { s.caret = caret(e, control: s.control) }
         return s
     }
 
-    /// Word 把正文的焦点报成 AXSplitGroup，不报光标。这里视为输入目标，再到下级元素里找能给出光标的正文。
-    private func readWord(pid: pid_t) -> FocusSnapshot {
+    /// Word 有时把正文的焦点报成 AXSplitGroup，不报光标。这里视为输入目标，再到下级元素里找能给出光标的正文。
+    private func readThroughContainer(pid: pid_t) -> FocusSnapshot {
         var s = Self.read(pid: pid)
         guard !s.isEditable, s.role == kAXSplitGroupRole, let root = s.element else { return s }
         s.isEditable = true
         s.control = Self.frame(root)
-        // 同时开着多个文档时，不能用另一个窗口里的光标
-        if let word, CFEqual(word.root, root), let r = Self.caret(word.text, control: Self.frame(word.text)) { s.caret = r; return s }
-        word = Self.findText(under: root).map { (root, $0) }
-        if let text = word?.text { s.caret = Self.caret(text, control: Self.frame(text)) }
+        func caretInText() -> CGRect? {
+            // 同时开着多个文档时，不能用另一个窗口里的光标
+            guard let containerText, containerText.root == root else { return nil }
+            return Self.caret(containerText.text, control: Self.frame(containerText.text))
+        }
+        s.caret = caretInText()
+        if s.caret == nil {
+            containerText = Self.findText(under: root).map { (root, $0) }
+            s.caret = caretInText()
+        }
         return s
     }
 
@@ -186,21 +202,18 @@ final class FocusTracker {
 
     /// 依次尝试三种取法，结果不合理就换下一种。
     private static func caret(_ e: AXUIElement, control: CGRect?) -> CGRect? {
-        if let v = attribute(e, kAXSelectedTextRangeAttribute), CFGetTypeID(v) == AXValueGetTypeID() {
-            var range = CFRange()
-            if AXValueGetValue(v as! AXValue, .cfRange, &range) {
-                if let r = CaretRules.normalize(bounds(e, range), control: control) { return r }
-                // 选区为空时有些 app 返回空矩形，改用前一个字符的右边缘
-                if range.length == 0, range.location > 0,
-                   let p = bounds(e, CFRange(location: range.location - 1, length: 1)),
-                   let r = CaretRules.normalize(CGRect(x: p.maxX, y: p.minY, width: 1, height: p.height), control: control) {
-                    return r
-                }
+        if let range = decode(attribute(e, kAXSelectedTextRangeAttribute), .cfRange, CFRange()) {
+            if let r = CaretRules.normalize(bounds(e, range), control: control) { return r }
+            // 选区为空时有些 app 返回空矩形，改用前一个字符的右边缘
+            if range.length == 0, range.location > 0,
+               let p = bounds(e, CFRange(location: range.location - 1, length: 1)),
+               let r = CaretRules.normalize(CGRect(x: p.maxX, y: p.minY, width: 1, height: p.height), control: control) {
+                return r
             }
         }
         // 网页内核的 app 用文本标记（未公开属性）
         guard let marker = attribute(e, "AXSelectedTextMarkerRange") else { return nil }
-        return CaretRules.normalize(rect(parameterized(e, "AXBoundsForTextMarkerRange", marker)), control: control)
+        return CaretRules.normalize(decode(parameterized(e, "AXBoundsForTextMarkerRange", marker), .cgRect, CGRect.zero), control: control)
     }
 
     private static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -211,32 +224,36 @@ final class FocusTracker {
         var v: CFTypeRef?
         return AXUIElementCopyParameterizedAttributeValue(e, name as CFString, argument, &v) == .success ? v : nil
     }
-    private static func rect(_ v: CFTypeRef?) -> CGRect? {
+    private static func isSettable(_ e: AXUIElement, _ name: String) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(e, name as CFString, &settable) == .success && settable.boolValue
+    }
+    /// 从 AXValue 里取出 CGRect、CFRange 等值，类型不符时返回 nil。
+    private static func decode<T: BitwiseCopyable>(_ v: CFTypeRef?, _ type: AXValueType, _ empty: T) -> T? {
         guard let v, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
-        var r = CGRect.zero
-        return AXValueGetValue(v as! AXValue, .cgRect, &r) ? r : nil
+        var result = empty
+        return AXValueGetValue(v as! AXValue, type, &result) ? result : nil
     }
     private static func bounds(_ e: AXUIElement, _ range: CFRange) -> CGRect? {
         var range = range
         guard let v = AXValueCreate(.cfRange, &range) else { return nil }
-        return rect(parameterized(e, kAXBoundsForRangeParameterizedAttribute, v))
+        return decode(parameterized(e, kAXBoundsForRangeParameterizedAttribute, v), .cgRect, CGRect.zero)
     }
     private static func frame(_ e: AXUIElement) -> CGRect? {
-        guard let p = attribute(e, kAXPositionAttribute), let s = attribute(e, kAXSizeAttribute),
-              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
-        var origin = CGPoint.zero, size = CGSize.zero
-        guard AXValueGetValue(p as! AXValue, .cgPoint, &origin),
-              AXValueGetValue(s as! AXValue, .cgSize, &size), size.height > 0 else { return nil }
+        guard let origin = decode(attribute(e, kAXPositionAttribute), .cgPoint, CGPoint.zero),
+              let size = decode(attribute(e, kAXSizeAttribute), .cgSize, CGSize.zero), size.height > 0 else { return nil }
         return CGRect(origin: origin, size: size)
     }
 }
 
 /// 过滤 app 返回的错误光标矩形。
 enum CaretRules {
+    static let wholeLineWidth: CGFloat = 40
+
     static func normalize(_ r: CGRect?, control: CGRect?) -> CGRect? {
         guard let r, [r.minX, r.minY, r.width, r.height].allSatisfy(\.isFinite), r.height > 4, r.height < 200 else { return nil }
-        if let control, !control.insetBy(dx: -6, dy: -6).contains(CGPoint(x: r.midX, y: r.midY)) { return nil }
+        if let control, !control.insetBy(dx: -6, dy: -6).contains(r.center) { return nil }
         // 宽矩形是整行或整个控件，只有纵向位置可信
-        return r.width > 40 ? CGRect(x: control?.minX ?? r.minX, y: r.minY, width: 1, height: r.height) : r
+        return r.width > wholeLineWidth ? CGRect(x: control?.minX ?? r.minX, y: r.minY, width: 1, height: r.height) : r
     }
 }

@@ -1,3 +1,5 @@
+import Foundation
+
 /// 决定悬浮窗是否展示。规则见 docs/development.md 2.1 节。
 struct VisibilityModel {
     enum Mode { case auto, manual }
@@ -9,7 +11,9 @@ struct VisibilityModel {
     private(set) var dismissedTarget: Int?   // 被临时隐藏的输入目标
     private(set) var isForced = false        // 手动展示中
 
-    private var autoEligible: Bool { mode == .auto && target != nil && isShuangpin && !isSecure }
+    /// 自动模式下正在用双拼：一有输入目标就要展示
+    var isAutoArmed: Bool { mode == .auto && isShuangpin }
+    private var autoEligible: Bool { isAutoArmed && target != nil && !isSecure }
     private var autoVisible: Bool { autoEligible && target != dismissedTarget }
     var isVisible: Bool { isForced || autoVisible }
 
@@ -31,5 +35,18 @@ struct VisibilityModel {
         } else {
             isForced = true
         }
+    }
+}
+
+// MARK: 保存
+
+extension VisibilityModel.Mode {
+    private static let defaultsKey = "manualMode"
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.bool(forKey: defaultsKey) ? .manual : .auto
+    }
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(self == .manual, forKey: Self.defaultsKey)
     }
 }

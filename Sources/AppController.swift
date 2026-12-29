@@ -1,40 +1,33 @@
 import AppKit
 import ApplicationServices
-import ServiceManagement
 
-final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let panel = OverlayPanel()
-    var model = VisibilityModel()
-    var promptsForPermission = true
+/// 串起各个模块：收集事件，判断输入目标，决定展示、隐藏和位置。
+final class AppController: NSObject, NSApplicationDelegate {
+    let panel = OverlayPanel(scheme: .ziranma)
+    var model = VisibilityModel(mode: .load())
+    var promptsForPermission = true   // 测试时关掉
+    var showError: (String, String) -> Void = showAlert
     private(set) var hotKey: HotKey?
     private(set) var shortcut = Shortcut.load()
 
     private let tracker = FocusTracker()
     private let inputSource = InputSourceMonitor()
     private let diagnostics = Diagnostics()
+    private var menu: StatusMenu?
     private var timer: Timer?
     private var tickCount = 0
-    private var wasTrusted = AXIsProcessTrusted()
+    private var isTrusted = AccessibilityPermission.isGranted
 
-    // 当前 app 和焦点
     private(set) var frontApp: NSRunningApplication?
-    private var focus: FocusSnapshot?
-    private var typedInto: TargetKey?       // 识别不到输入目标、但出现过候选词窗口的焦点元素
+    private var frontPID: pid_t? { frontApp?.processIdentifier }
+    private var session = AppSession()
+    private var rowMemory = RowMemory()
+
+    // 当前输入目标
     private var targetKey: TargetKey?
     private var targetCounter = 0
     private var pendingLoss: DispatchWorkItem?
-    private var placed: (target: Int?, window: CGRect?, anchorX: CGFloat?)?
-    private var rows: [pid_t: (row: CGRect, window: CGRect?)] = [:]   // 每个 app 上次打字或点击的那一行
-    private var lastWindows: [Int: CGRect] = [:]
-    private var hostWindow: CGRect?
-    private var isDragging = false
-
-    private var statusItem: NSStatusItem?
-    private let toggleItem = NSMenuItem(title: "", action: #selector(toggle), keyEquivalent: "")
-    private let autoItem = NSMenuItem(title: "自动展示", action: #selector(toggleMode), keyEquivalent: "")
-    private let shortcutItem = NSMenuItem(title: "修改快捷键…", action: #selector(changeShortcut), keyEquivalent: "")
-    private let loginItem = NSMenuItem(title: "开机启动", action: #selector(toggleLogin), keyEquivalent: "")
-    private let permissionItem = NSMenuItem(title: "授予辅助功能（无障碍）权限…", action: #selector(openPermissionSettings), keyEquivalent: "")
+    private var placed: PlacedPanel?
 
     // MARK: 启动和退出
 
@@ -52,11 +45,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 鼠标事件不需要额外权限
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in self?.mouseUp() }
 
-        if promptsForPermission, !wasTrusted, model.mode == .auto { requestPermission() }
+        if promptsForPermission, !isTrusted, model.mode == .auto { AccessibilityPermission.request() }
         appActivated()
     }
 
     func applicationWillTerminate(_ notification: Notification) { tracker.restoreElectronApps() }
+
+    private func setUpMenu() {
+        menu = StatusMenu(
+            currentState: { [unowned self] in   // 与 app 同生命周期
+                tick()   // 手动模式下没有定时器，打开菜单时补查授权状态
+                return StatusMenu.State(isPanelVisible: panel.isVisible, mode: model.mode, shortcut: shortcut,
+                                        isShortcutRegistered: hotKey != nil, isTrusted: isTrusted)
+            },
+            onToggle: { [weak self] in self?.toggle() },
+            onToggleMode: { [weak self] in self?.toggleMode() },
+            onChangeShortcut: { [weak self] in self?.changeShortcut() })
+        menu?.showPermission(isTrusted: isTrusted)
+    }
 
     // MARK: 事件
 
@@ -64,12 +70,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 收到通知时 frontmostApplication 可能还是上一个 app，所以以通知里的为准
         frontApp = notification?.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             ?? NSWorkspace.shared.frontmostApplication
-        if frontApp?.processIdentifier == getpid() { frontApp = nil }   // 自己的对话框不算
-        focus = nil
-        typedInto = nil
-        lastWindows = [:]
-        hostWindow = nil
-        isDragging = false
+        if frontPID == getpid() { frontApp = nil }   // 自己的对话框不算
+        session = AppSession()
         pendingLoss?.cancel()
         pendingLoss = nil
         model.appSwitched()
@@ -82,48 +84,57 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func inputSourceChanged() {
         model.isShuangpin = InputSourceMonitor.isShuangpin
-        updateElectronPolicy()
+        modelChanged()
+    }
+
+    private func toggle() {
+        model.hotKeyPressed()
+        modelChanged()
+    }
+
+    private func toggleMode() {
+        model.mode = model.mode == .auto ? .manual : .auto
+        model.mode.save()
+        modelChanged()
+    }
+
+    private func modelChanged() {
+        updateElectronPolicy()   // refresh 会用到，所以先更新
         tracker.refresh()
         update()
     }
 
     private func received(_ snapshot: FocusSnapshot) {
-        guard snapshot.pid == frontApp?.processIdentifier else { return }
-        focus = snapshot
+        guard snapshot.pid == frontPID else { return }
+        session.focus = snapshot
         update()
     }
 
     @objc private func screensChanged() { placed = nil; update() }
 
-    @objc func toggle() {
-        model.hotKeyPressed()
-        updateElectronPolicy()
-        tracker.refresh()
-        update()
-    }
-
     /// 拿不到光标的 app 里，点击的位置就是光标所在行。
     private func mouseUp() {
-        isDragging = false
-        if let pid = frontApp?.processIdentifier, focus?.caret == nil, let control = focus?.control.map(flip) {
-            let p = NSEvent.mouseLocation
-            if control.contains(p) { rows[pid] = (CGRect(x: p.x, y: p.y - 11, width: 1, height: 22), hostWindow) }
+        session.isDragging = false
+        let mouse = NSEvent.mouseLocation
+        if let frontPID, let focus = session.focus, focus.caret == nil,
+           let control = focus.control.map(flip), control.contains(mouse) {
+            rowMemory.remember(Placement.row(at: mouse), in: session.hostWindow, for: frontPID)
         }
         tracker.refresh()
         update()
     }
 
     private func updateElectronPolicy() {
-        tracker.enablesElectron = model.isForced || (model.mode == .auto && model.isShuangpin)
+        tracker.enablesElectron = model.isForced || model.isAutoArmed
     }
 
     private func tick() {
         tickCount += 1
-        let trusted = AXIsProcessTrusted()
-        if trusted != wasTrusted {   // 授权或撤销授权都立即生效
-            wasTrusted = trusted
-            focus = nil
-            updatePermissionStatus()
+        let trusted = AccessibilityPermission.isGranted
+        if trusted != isTrusted {   // 授权或撤销授权都立即生效
+            isTrusted = trusted
+            session.focus = nil
+            menu?.showPermission(isTrusted: trusted)
             if let frontApp { tracker.attach(to: frontApp) }
         }
         if panel.isVisible, tickCount % 2 == 0 { tracker.refresh() }   // 有些 app 不发通知
@@ -132,11 +143,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 只在需要时轮询：等候选词窗口出现、悬浮窗可见，或等用户授权。
     private func updateTimer() {
-        let interval: TimeInterval? = panel.isVisible || (model.mode == .auto && model.isShuangpin) ? 0.2 : wasTrusted ? nil : 2
+        let interval: TimeInterval?
+        if panel.isVisible || model.isAutoArmed { interval = 0.2 } else { interval = isTrusted ? nil : 2 }
         guard timer?.timeInterval != interval else { return }
         timer?.invalidate()
         timer = interval.map { interval in
             let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
+            t.tolerance = interval / 10   // 让系统合并唤醒，省电
             RunLoop.main.add(t, forMode: .common)
             return t
         }
@@ -145,65 +158,51 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: 判断输入目标
 
     private func update() {
-        let scan = frontApp.map { WindowScanner.scan(pid: $0.processIdentifier) }
+        let scan = frontPID.map(WindowScanner.scan)
         let candidate = model.isShuangpin || model.isForced ? scan?.candidate : nil
-
-        if let pid = frontApp?.processIdentifier {
-            let key = TargetKey(pid: pid, element: focus?.element)
-            if candidate != nil, focus?.isEditable != true, typedInto != key {
-                typedInto = key
-                tracker.refresh()
-            }
-            resolve(focus?.isEditable == true || typedInto == key ? key : nil)
-        }
-        model.isSecure = focus?.isSecure ?? false
-
         let windows = scan?.windows.mapValues(flip) ?? [:]
+
+        resolveTarget(hasCandidate: candidate != nil)
         trackDragging(windows)
-        var anchors = Anchors(caret: focus?.caret.map(flip), control: focus?.control.map(flip),
-                              candidate: candidate.map(flip), window: nil)
-        hostWindow = WindowScanner.host(of: anchors.caret ?? anchors.candidate ?? anchors.control, in: Array(windows.values))
-        anchors.window = hostWindow
-        if let pid = frontApp?.processIdentifier {
-            if let row = anchors.caret ?? anchors.candidate.map(Placement.row(above:)) { rows[pid] = (row, hostWindow) }
-            if let r = rows[pid], r.window == hostWindow { anchors.remembered = r.row }
-        }
+        let anchors = locateAnchors(candidate: candidate.map(flip), windows: Array(windows.values))
+
         // 光标滚出窗口也算消失
         let scrolledOut = anchors.caret.map { c in !windows.isEmpty && !windows.values.contains { $0.intersects(c) } } ?? false
         // 焦点短暂丢失的过渡期内保持原样，不移动也不重新出现
-        if pendingLoss == nil || isDragging { render(anchors, hidden: isDragging || scrolledOut) }
+        if pendingLoss == nil || session.isDragging { render(anchors, hidden: session.isDragging || scrolledOut) }
         updateTimer()
     }
 
-    /// 按住鼠标时窗口位置或大小在变，就是在拖动。松开后把记住的行一起平移。
-    private func trackDragging(_ windows: [Int: CGRect]) {
-        defer { lastWindows = windows }
-        let isPressed = NSEvent.pressedMouseButtons & 1 == 1
-        if !isPressed { isDragging = false }
-        for (id, window) in windows {
-            guard let last = lastWindows[id], window != last else { continue }
-            if isPressed { isDragging = true }
-            if window.size == last.size, let pid = frontApp?.processIdentifier, let r = rows[pid], r.window == last {
-                rows[pid] = (r.row.offsetBy(dx: window.minX - last.minX, dy: window.minY - last.minY), window)
-            }
+    /// 焦点元素可编辑，或者在它上面出现过候选词窗口，就是输入目标。
+    private func resolveTarget(hasCandidate: Bool) {
+        let focus = session.focus
+        model.isSecure = focus?.isSecure ?? false
+        guard let frontPID else { return }
+        let key = TargetKey(pid: frontPID, element: focus?.element)
+        let isEditable = focus?.isEditable ?? false
+        if hasCandidate, !isEditable, session.typedInto != key {
+            session.typedInto = key
+            tracker.refresh()
         }
+        if isEditable || session.typedInto == key { targetFound(key) } else { targetLost() }
     }
 
-    private func resolve(_ key: TargetKey?) {
-        if let key {
-            pendingLoss?.cancel()
-            pendingLoss = nil
-            setTarget(key)
-        } else if targetKey != nil, pendingLoss == nil {
-            // 焦点短暂丢失（例如打开菜单）时先等一下，避免闪烁
-            let work = DispatchWorkItem { [weak self] in
-                self?.pendingLoss = nil
-                self?.setTarget(nil)
-                self?.update()
-            }
-            pendingLoss = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    private func targetFound(_ key: TargetKey) {
+        pendingLoss?.cancel()
+        pendingLoss = nil
+        setTarget(key)
+    }
+
+    /// 焦点短暂丢失（例如打开菜单）时先等一下，避免闪烁
+    private func targetLost() {
+        guard targetKey != nil, pendingLoss == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingLoss = nil
+            self?.setTarget(nil)
+            self?.update()
         }
+        pendingLoss = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     private func setTarget(_ key: TargetKey?) {
@@ -211,6 +210,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         targetKey = key
         if key != nil { targetCounter += 1 }
         model.setTarget(key == nil ? nil : targetCounter)
+    }
+
+    /// 按住鼠标时窗口位置或大小在变，就是在拖动。
+    private func trackDragging(_ windows: [Int: CGRect]) {
+        let isPressed = NSEvent.pressedMouseButtons & 1 == 1
+        if !isPressed { session.isDragging = false }
+        for (id, window) in windows {
+            guard let last = session.windows[id], window != last else { continue }
+            if isPressed { session.isDragging = true }
+            if let frontPID { rowMemory.windowChanged(from: last, to: window, for: frontPID) }
+        }
+        session.windows = windows
+    }
+
+    private func locateAnchors(candidate: CGRect?, windows: [CGRect]) -> Anchors {
+        var anchors = Anchors(caret: session.focus?.caret.map(flip), control: session.focus?.control.map(flip), candidate: candidate)
+        let host = WindowScanner.host(of: anchors.reference, in: windows)
+        session.hostWindow = host
+        anchors.window = host
+        if let frontPID {
+            if let row = anchors.row { rowMemory.remember(row, in: host, for: frontPID) }
+            anchors.remembered = rowMemory.row(in: host, for: frontPID)
+        }
+        return anchors
     }
 
     // MARK: 展示
@@ -222,8 +245,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             log(anchors, level: nil)
             return
         }
-        let reference = anchors.caret ?? anchors.candidate ?? anchors.remembered ?? anchors.control ?? anchors.window
-        guard let screen = screen(for: reference)?.visibleFrame else { return }
+        guard let screen = screen(for: anchors.reference)?.visibleFrame else { return }
         let size = panel.frame.size
         let zone = Placement.avoidZone(anchors, screen: screen)
         let same = panel.isVisible && placed.map { $0.target == model.target && $0.window == anchors.window } ?? false
@@ -233,16 +255,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if same, let x = placed?.anchorX { zone.anchorX = x }
             let origin = Placement.origin(size: size, zone: zone, screen: screen)
             if !same || Placement.shouldMove(from: panel.frame, to: origin, zone: zone) { panel.show(at: origin) }
-            placed = (model.target, anchors.window, zone.anchorX)
+            placed = PlacedPanel(target: model.target, window: anchors.window, anchorX: zone.anchorX)
         } else if !same {
             panel.show(at: Placement.corner(size: size, of: anchors.window, screen: screen))
-            placed = (model.target, anchors.window, nil)
+            placed = PlacedPanel(target: model.target, window: anchors.window, anchorX: nil)
         }
         log(anchors, level: zone?.level ?? .window)
     }
 
     private func screen(for rect: CGRect?) -> NSScreen? {
-        let point = rect.map { CGPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
+        let point = rect?.center ?? NSEvent.mouseLocation
         return NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
     }
 
@@ -252,60 +274,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return CGRect(x: r.minX, y: height - r.maxY, width: r.width, height: r.height)
     }
 
-    private func log(_ a: Anchors, level: Placement.Level?) {
-        diagnostics?.record(app: frontApp?.bundleIdentifier, role: focus?.role, target: model.target, trusted: wasTrusted,
-                            shuangpin: model.isShuangpin, level: level, anchors: a,
+    private func log(_ anchors: Anchors, level: Placement.Level?) {
+        diagnostics?.record(app: frontApp?.bundleIdentifier, role: session.focus?.role, target: model.target, trusted: isTrusted,
+                            shuangpin: model.isShuangpin, level: level, anchors: anchors,
                             panel: panel.isVisible ? panel.frame : nil)
-    }
-
-    // MARK: 菜单
-
-    private func setUpMenu() {
-        let menu = NSMenu()
-        menu.delegate = self
-        for item in [toggleItem, autoItem, shortcutItem, loginItem, permissionItem] { item.target = self }
-        menu.addItem(toggleItem)
-        menu.addItem(autoItem)
-        menu.addItem(.separator())
-        menu.addItem(shortcutItem)
-        menu.addItem(loginItem)
-        menu.addItem(.separator())
-        menu.addItem(permissionItem)
-        menu.addItem(NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
-
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = .menuBarIcon
-        item.menu = menu
-        statusItem = item
-        updatePermissionStatus()
-    }
-
-    /// 未授权时在图标旁直接写出来，避免误以为已经生效
-    private func updatePermissionStatus() {
-        statusItem?.length = NSStatusItem.variableLength
-        statusItem?.button?.imagePosition = .imageLeading
-        statusItem?.button?.title = wasTrusted ? "" : "未授权"
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        tick()   // 手动模式下没有定时器，打开菜单时补查授权状态
-        toggleItem.title = panel.isVisible ? "隐藏键位图" : "显示键位图"
-        let isSingle = shortcut.label.count == 1 && shortcut.label.first!.isASCII
-        toggleItem.keyEquivalent = hotKey != nil && isSingle ? shortcut.label.lowercased() : ""
-        toggleItem.keyEquivalentModifierMask = shortcut.cocoaModifiers
-        if hotKey == nil { toggleItem.title += "（\(shortcut.display) 被占用）" }
-        else if !isSingle { toggleItem.title += "（\(shortcut.display)）" }
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        autoItem.state = model.mode == .auto ? .on : .off
-        permissionItem.isHidden = AXIsProcessTrusted()
-    }
-
-    @objc private func toggleMode() {
-        model.mode = model.mode == .auto ? .manual : .auto
-        UserDefaults.standard.set(model.mode == .manual, forKey: Self.manualModeKey)
-        updateElectronPolicy()
-        tracker.refresh()
-        update()
     }
 
     // MARK: 快捷键
@@ -315,7 +287,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotKey = HotKey(shortcut) { [weak self] in self?.toggle() }
     }
 
-    @objc private func changeShortcut() {
+    private func changeShortcut() {
         hotKey = nil   // 录制期间停用，否则按下当前快捷键会触发它
         if let new = ShortcutRecorder.run(current: shortcut) { apply(new) } else { registerHotKey() }
     }
@@ -333,50 +305,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showError("无法使用 \(new.display)", "它已被其他 app 占用，仍使用 \(old.display)。")
         }
     }
+}
 
-    // MARK: 开机启动
+/// 只对当前前台 app 有效的状态，切换 app 时整体重置。
+private struct AppSession {
+    var focus: FocusSnapshot?
+    var typedInto: TargetKey?   // 识别不到输入目标、但出现过候选词窗口的焦点元素
+    var windows: [Int: CGRect] = [:]
+    var hostWindow: CGRect?
+    var isDragging = false
+}
 
-    @objc private func toggleLogin() {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled { try service.unregister() } else { try service.register() }
-        } catch {
-            if service.status != .requiresApproval { showError("无法更改开机启动", error.localizedDescription) }
-        }
-        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-    }
-
-    var showError: (String, String) -> Void = { title, detail in
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        runReturningFocus(alert)
-    }
-
-    static let manualModeKey = "manualMode"
-
-    /// 系统的授权提示只弹一次，之后从菜单直接打开对应的设置页。
-    @objc private func openPermissionSettings() {
-        requestPermission()
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility")!)
-    }
-
-    private func requestPermission() {
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    }
+/// 悬浮窗上次按什么条件摆放，用来判断要不要重新选位置。
+private struct PlacedPanel {
+    let target: Int?
+    let window: CGRect?
+    let anchorX: CGFloat?
 }
 
 /// 输入目标的身份：同一个 app 里的同一个焦点元素。
 private struct TargetKey: Equatable {
     let pid: pid_t
     let element: AXUIElement?
-
-    static func == (a: Self, b: Self) -> Bool {
-        guard a.pid == b.pid else { return false }
-        switch (a.element, b.element) {
-        case (nil, nil): return true
-        case let (x?, y?): return CFEqual(x, y)
-        default: return false
-        }
-    }
 }

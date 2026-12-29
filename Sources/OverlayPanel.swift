@@ -7,8 +7,9 @@ final class OverlayPanel: NSPanel {
     private var isFaded = false
     private var mouseMonitor: Any?
 
-    init() {
-        super.init(contentRect: CGRect(origin: .zero, size: KeymapView.size),
+    init(scheme: Scheme) {
+        let view = KeymapView(keymap: Keymap(scheme))
+        super.init(contentRect: CGRect(origin: .zero, size: view.size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .floating   // 低于输入法候选词窗口
         ignoresMouseEvents = true
@@ -17,7 +18,7 @@ final class OverlayPanel: NSPanel {
         backgroundColor = .clear
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
-        contentView = NSHostingView(rootView: KeymapView())
+        contentView = NSHostingView(rootView: view)
     }
 
     override var canBecomeKey: Bool { false }

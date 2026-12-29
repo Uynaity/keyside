@@ -17,19 +17,22 @@ struct Shortcut: Codable, Equatable {
 
     init(event: NSEvent) {
         var m = 0
-        for (flag, carbon) in Self.flags where event.modifierFlags.contains(flag) { m |= carbon }
+        for key in Self.modifierKeys where event.modifierFlags.contains(key.flag) { m |= key.carbon }
         let code = Int(event.keyCode)
         let base = event.characters(byApplyingModifiers: [])?.uppercased() ?? ""
         self.init(keyCode: code, modifiers: m, label: Self.names[code] ?? (base.isEmpty ? "键 \(code)" : base))
     }
 
-    var display: String {
-        Self.flags.filter { modifiers & $0.1 != 0 }.map { Self.symbols[$0.1]! }.joined() + label
+    var display: String { activeModifiers.map(\.symbol).joined() + label }
+
+    var cocoaModifiers: NSEvent.ModifierFlags { NSEvent.ModifierFlags(activeModifiers.map(\.flag)) }
+
+    /// 能直接显示在菜单项右侧的主键。菜单只支持单个 ASCII 字符，其他键返回 nil。
+    var menuKeyEquivalent: String? {
+        label.count == 1 && label.allSatisfy(\.isASCII) ? label.lowercased() : nil
     }
 
-    var cocoaModifiers: NSEvent.ModifierFlags {
-        Self.flags.filter { modifiers & $0.1 != 0 }.reduce(into: []) { $0.insert($1.0) }
-    }
+    private var activeModifiers: [ModifierKey] { Self.modifierKeys.filter { modifiers & $0.carbon != 0 } }
 
     /// 全局快捷键会抢走其他 app 的按键，所以要求包含 ⌃ 或 ⌥，单独的功能键除外。返回 nil 表示可用。
     var problem: String? {
@@ -41,7 +44,7 @@ struct Shortcut: Codable, Equatable {
     private var isUsedBySystem: Bool {
         var list: Unmanaged<CFArray>?
         guard CopySymbolicHotKeys(&list) == noErr, let keys = list?.takeRetainedValue() as? [[String: Any]] else { return false }
-        let mask = cmdKey | shiftKey | optionKey | controlKey
+        let mask = Self.modifierKeys.reduce(0) { $0 | $1.carbon }
         return keys.contains {
             $0[kHISymbolicHotKeyEnabled] as? Bool == true
                 && $0[kHISymbolicHotKeyCode] as? Int == keyCode
@@ -51,7 +54,7 @@ struct Shortcut: Codable, Equatable {
 
     // MARK: 保存
 
-    private static let defaultsKey = "shortcut"
+    static let defaultsKey = "shortcut"
     static func load(from defaults: UserDefaults = .standard) -> Shortcut {
         defaults.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .standard
     }
@@ -59,9 +62,13 @@ struct Shortcut: Codable, Equatable {
         defaults.set(try? JSONEncoder().encode(self), forKey: Self.defaultsKey)
     }
 
-    // 按 macOS 的习惯顺序：⌃⌥⇧⌘
-    private static let flags: [(NSEvent.ModifierFlags, Int)] = [(.control, controlKey), (.option, optionKey), (.shift, shiftKey), (.command, cmdKey)]
-    private static let symbols = [controlKey: "⌃", optionKey: "⌥", shiftKey: "⇧", cmdKey: "⌘"]
+    // MARK: 按键表
+
+    private typealias ModifierKey = (flag: NSEvent.ModifierFlags, carbon: Int, symbol: String)
+    /// 按 macOS 的习惯顺序排列
+    private static let modifierKeys: [ModifierKey] = [
+        (.control, controlKey, "⌃"), (.option, optionKey, "⌥"), (.shift, shiftKey, "⇧"), (.command, cmdKey, "⌘"),
+    ]
     private static let functionKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
                                        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
     private static let names: [Int: String] = {

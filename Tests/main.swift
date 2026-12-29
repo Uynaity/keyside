@@ -12,22 +12,37 @@ func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval
 
 // MARK: 键位数据
 
-let keys = Keymap.rows.flatMap(\.keys)
-check(Set(keys.map(\.letter)) == Set("ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)) && keys.count == 26, "26 个字母各出现一次")
-let finals = keys.flatMap(\.finals)
-check(Set(finals).count == finals.count, "韵母没有重复")
-
-func encode(_ pinyin: String) -> String? {
+/// 用方案把拼音编成两个键。
+func encode(_ pinyin: String, _ scheme: Scheme) -> String? {
     let two = String(pinyin.prefix(2))
     let initial = ["zh", "ch", "sh"].contains(two) ? two : String(pinyin.prefix(1))
-    let first = keys.first { $0.initial == initial }?.letter.lowercased() ?? initial
-    guard let last = keys.first(where: { $0.finals.contains(String(pinyin.dropFirst(initial.count))) }) else { return nil }
-    return first + last.letter.lowercased()
+    let first = scheme.initials.first { $0.value == initial }.map { String($0.key) } ?? initial
+    guard let last = scheme.finals.first(where: { $0.value.contains(String(pinyin.dropFirst(initial.count))) }) else { return nil }
+    return (first + String(last.key)).lowercased()
+}
+/// 新增方案时用它核对。cases 是交替排列的拼音和编码。
+func checkScheme(_ scheme: Scheme, _ name: String, cases: String) {
+    let letters = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    let used = Set(scheme.finals.keys)
+    check(used.isSuperset(of: letters) && used.subtracting(letters).isSubset(of: [";"]), "\(name)：26 个字母都有韵母，此外只能用分号键")
+    let words = cases.split(separator: " ").map(String.init)
+    let wrong = stride(from: 0, to: words.count, by: 2).filter { encode(words[$0], scheme) != words[$0 + 1] }.map { words[$0] }
+    check(!words.isEmpty && words.count % 2 == 0 && wrong.isEmpty, "\(name)：\(words.count / 2) 个音节的编码正确 \(wrong)")
 }
 // 与开发文档 7.2 节相同，已在 macOS 双拼里实测
-let cases = "niu nq jia jw gua gw de de guan gr xue xt lüe lt ming my kuai ky tu tu shi ui ni ni chi ii bo bo guo go cun cp ba ba dong ds xiong xs liang ld guang gd men mf leng lg mang mh san sj hao hk lai ll hei hz xie xx xiao xc zhu vu shui uv nü nv dou db lin ln tian tm".split(separator: " ").map(String.init)
-let wrong = stride(from: 0, to: cases.count, by: 2).filter { encode(cases[$0]) != cases[$0 + 1] }.map { cases[$0] }
-check(cases.count == 72 && wrong.isEmpty, "36 个音节的编码正确 \(wrong)")
+checkScheme(.ziranma, "自然码", cases: """
+    niu nq jia jw gua gw de de guan gr xue xt lüe lt ming my kuai ky tu tu shi ui ni ni \
+    chi ii bo bo guo go cun cp ba ba dong ds xiong xs liang ld guang gd men mf leng lg mang mh \
+    san sj hao hk lai ll hei hz xie xx xiao xc zhu vu shui uv nü nv dou db lin ln tian tm
+    """)
+let ziranmaFinals = Scheme.ziranma.finals.values.flatMap { $0 }
+check(Set(ziranmaFinals).count == ziranmaFinals.count, "自然码：韵母没有重复")
+
+let keymap = Keymap(.ziranma)
+check(keymap.rows.flatMap(\.keycaps).count == 26 && keymap.columns == 10, "不用分号键的方案只画 26 个键帽")
+let withSemicolon = Keymap(Scheme(initials: [:], finals: [";": ["ing"]]))
+check(withSemicolon.rows[1].keycaps.last?.finals == ["ing"] && KeymapView(keymap: withSemicolon).size.width == 508,
+      "用到分号键的方案会画出它，悬浮窗随之变宽")
 
 // MARK: 展示规则
 
@@ -127,6 +142,17 @@ check(!WindowScanner.isCandidate(layer: 20, bounds: CGRect(x: 0, y: 0, width: 18
 let chromeMain = CGRect(x: 0, y: 0, width: 1733, height: 1130), dropdown = CGRect(x: 207, y: 727, width: 1319, height: 418)
 check(WindowScanner.host(of: CGRect(x: 279, y: 1095, width: 10, height: 24), in: [dropdown, chromeMain]) == chromeMain, "Chrome 的下拉建议不算换窗口")
 
+// MARK: 记住的行
+
+let oldWindow = CGRect(x: 0, y: 0, width: 800, height: 600), newWindow = oldWindow.offsetBy(dx: 30, dy: -20)
+let typedRow = CGRect(x: 100, y: 300, width: 1, height: 22)
+var memory = RowMemory()
+memory.remember(typedRow, in: oldWindow, for: 1)
+check(memory.row(in: oldWindow, for: 1) == typedRow && memory.row(in: oldWindow, for: 2) == nil, "每个 app 各记一行")
+check(memory.row(in: newWindow, for: 1) == nil, "换了窗口就不再有效")
+memory.windowChanged(from: oldWindow, to: newWindow, for: 1)
+check(memory.row(in: newWindow, for: 1) == typedRow.offsetBy(dx: 30, dy: -20), "窗口平移时跟着平移")
+
 // MARK: 识别 Electron app
 
 func bundle(_ info: [String: Any]) -> URL {
@@ -146,6 +172,7 @@ for url in [renamed, native] { try! FileManager.default.removeItem(at: url) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = AppController()
+controller.promptsForPermission = false
 // 测试不进入 app.run()，系统不会发启动通知，所以直接调用
 controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 // 测试期间用户可能切换 app，这会按设计取消手动展示，所以不接收真实的切换通知
@@ -184,6 +211,24 @@ check(controller.frontApp == finder, "以通知里的 app 为准")
 check(!controller.panel.isVisible, "切换 app 后隐藏")
 check(HotKey(.standard) {} == nil, "快捷键被占用时返回 nil")
 
+// MARK: 菜单
+
+var menuState = StatusMenu.State(isPanelVisible: false, mode: .auto, shortcut: .standard, isShortcutRegistered: true, isTrusted: true)
+var clicks: [String] = []
+let statusMenu = StatusMenu(currentState: { menuState }, onToggle: { clicks.append("toggle") },
+                            onToggleMode: { clicks.append("mode") }, onChangeShortcut: { clicks.append("shortcut") })
+func openMenu() -> [NSMenuItem] {
+    statusMenu.menuNeedsUpdate(statusMenu.menu)
+    return statusMenu.menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }
+}
+check(openMenu().map(\.title) == ["显示键位图", "自动展示", "修改快捷键…", "开机启动", "退出"], "已授权时的菜单项")
+check(openMenu()[0].keyEquivalent == Shortcut.standard.menuKeyEquivalent && openMenu()[1].state == .on, "菜单标出快捷键和展示模式")
+for title in ["显示键位图", "自动展示", "修改快捷键…"] { statusMenu.menu.performActionForItem(at: statusMenu.menu.indexOfItem(withTitle: title)) }
+check(clicks == ["toggle", "mode", "shortcut"], "点击菜单项执行对应操作")
+menuState = .init(isPanelVisible: true, mode: .manual, shortcut: .standard, isShortcutRegistered: false, isTrusted: false)
+check(openMenu()[0].title == "隐藏键位图（\(Shortcut.standard.display) 被占用）" && openMenu()[0].keyEquivalent.isEmpty, "快捷键被占用时写在菜单里")
+check(openMenu()[1].state == .off && openMenu().contains { $0.title.hasPrefix("授予辅助功能") }, "未授权时出现授权入口")
+
 // MARK: 修改快捷键
 
 func key(_ code: Int, _ flags: NSEvent.ModifierFlags, _ chars: String = "") -> NSEvent {
@@ -202,6 +247,8 @@ let store = UserDefaults(suiteName: "shuangpin-tests")!
 check(Shortcut.load(from: store) == .standard, "没有保存过时用默认快捷键")
 j.save(to: store)
 check(Shortcut.load(from: store) == j, "保存后能读回")
+VisibilityModel.Mode.manual.save(to: store)
+check(VisibilityModel.Mode.load(from: store) == .manual && store.bool(forKey: "manualMode"), "展示模式保存后能读回")
 store.removePersistentDomain(forName: "shuangpin-tests")
 
 var errors: [String] = []
@@ -216,7 +263,9 @@ released = nil
 pressHotKey()
 check(controller.panel.isVisible, "换快捷键后仍能展示")
 controller.panel.hide()
-UserDefaults.standard.removeObject(forKey: "shortcut")
+UserDefaults.standard.removeObject(forKey: Shortcut.defaultsKey)
+
+check(Shortcut.standard.menuKeyEquivalent == "k" && Shortcut(event: key(kVK_F6, [])).menuKeyEquivalent == nil, "菜单右侧只显示单个字符的主键")
 
 let field = RecorderField(shortcut: .standard)
 var reported: Shortcut?
@@ -226,33 +275,30 @@ check(!field.performKeyEquivalent(with: key(kVK_Escape, [])) && reported == j, "
 
 // MARK: 外观截图
 
+func snapshot(_ view: NSView, to path: String) {
+    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: rep)
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+}
 if let dir = CommandLine.arguments.dropFirst().first {
     for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        let panel = controller.panel
-        panel.appearance = NSAppearance(named: appearance)
-        let view = panel.contentView!
-        view.layoutSubtreeIfNeeded()
-        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-        view.cacheDisplay(in: view.bounds, to: rep)
-        try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/keymap-\(name).png"))
+        controller.panel.appearance = NSAppearance(named: appearance)
+        controller.panel.contentView!.layoutSubtreeIfNeeded()
+        snapshot(controller.panel.contentView!, to: "\(dir)/keymap-\(name).png")
     }
-}
 
-if let dir = CommandLine.arguments.dropFirst().first {
     let (alert, field) = ShortcutRecorder.makeAlert(current: .standard)
     field.record(key(kVK_ANSI_C, .command, "c"))
     alert.window.appearance = NSAppearance(named: .aqua)
     alert.layout()
-    let view = alert.window.contentView!
-    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-    view.cacheDisplay(in: view.bounds, to: rep)
-    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/recorder.png"))
+    snapshot(alert.window.contentView!, to: "\(dir)/recorder.png")
+    check(!alert.buttons[0].isEnabled, "组合不可用时不能保存")
+
     let bar = NSImage(size: NSSize(width: 72, height: 18), flipped: false) { _ in
         NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 72, height: 18).fill()
         NSImage.menuBarIcon.draw(in: NSRect(x: 9, y: 0, width: 18, height: 18)); return true
     }
     try! bar.tiffRepresentation!.write(to: URL(fileURLWithPath: "\(dir)/menubar.tiff"))
-    check(!alert.buttons[0].isEnabled, "组合不可用时不能保存")
 }
 
 print(failures == 0 ? "全部通过" : "\(failures) 项失败")

@@ -1,21 +1,26 @@
 import SwiftUI
 
 struct KeymapView: View {
-    static let pitch: CGFloat = 48
+    static let pitch: CGFloat = 48   // 每键占位，含间隙
     static let padding: CGFloat = 8
-    static let size = CGSize(width: pitch * 10 + padding * 2, height: pitch * 3 + padding * 2)
+    let keymap: Keymap
+
+    var size: CGSize {
+        CGSize(width: Self.pitch * keymap.columns + Self.padding * 2,
+               height: Self.pitch * CGFloat(keymap.rows.count) + Self.padding * 2)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Keymap.rows, id: \.offset) { row in
+            ForEach(keymap.rows, id: \.offset) { row in
                 HStack(spacing: 0) {
-                    ForEach(row.keys, id: \.letter) { KeycapView(key: $0) }
+                    ForEach(row.keycaps, id: \.key) { KeycapView(keycap: $0) }
                 }
                 .padding(.leading, row.offset * Self.pitch)
             }
         }
         .padding(Self.padding)
-        .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor), in: shape)
         .overlay(shape.strokeBorder(Color(nsColor: .separatorColor)))
     }
@@ -24,27 +29,28 @@ struct KeymapView: View {
 }
 
 private struct KeycapView: View {
-    let key: Keycap
+    static let side = KeymapView.pitch - 4
+    let keycap: Keycap
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                Text(key.letter).foregroundStyle(.secondary)
+                Text(String(keycap.key)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if let initial = key.initial {
+                if let initial = keycap.initial {
                     Text(initial).fontWeight(.medium).foregroundStyle(Color(nsColor: .linkColor))
                 }
             }
             .font(.system(size: 12))
             Spacer(minLength: 0)
-            ForEach(key.finals, id: \.self) {
+            ForEach(keycap.finals, id: \.self) {
                 Text($0).font(.system(size: 11, weight: .medium)).frame(height: 12)
             }
         }
         .lineLimit(1)
         .padding(.horizontal, 5)
         .padding(.vertical, 2)
-        .frame(width: 44, height: 44)
+        .frame(width: Self.side, height: Self.side)
         .background(Color(nsColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6))
         .frame(width: KeymapView.pitch, height: KeymapView.pitch)
     }

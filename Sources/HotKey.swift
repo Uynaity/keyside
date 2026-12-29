@@ -2,7 +2,7 @@ import Carbon.HIToolbox
 
 /// 全局快捷键。用 Carbon 注册，不需要“输入监控”权限。
 final class HotKey {
-    static let signature: OSType = 0x5A52_4D4B   // 'ZRMK'
+    private static let signature: OSType = 0x4B53_4445   // 'KSDE'
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private let action: () -> Void

@@ -19,12 +19,13 @@ enum WindowScanner {
 
     /// 输入目标所在的窗口：包含该位置的最大窗口。下拉建议之类的小窗口会盖在上面，不能取最前面的。
     static func host(of anchor: CGRect?, in windows: [CGRect]) -> CGRect? {
-        let hits = anchor.map { a in windows.filter { $0.contains(CGPoint(x: a.midX, y: a.midY)) } } ?? []
-        return (hits.isEmpty ? windows : hits).max { $0.width * $0.height < $1.width * $1.height }
+        let hits = anchor.map { a in windows.filter { $0.contains(a.center) } } ?? []
+        return (hits.isEmpty ? windows : hits).max { $0.area < $1.area }
     }
 
-    /// 实测：系统输入法的候选词窗口由当前 app 持有，层级 20，收起时 397×28。展开后更高，所以放宽高度。
+    /// 系统输入法的候选词窗口由当前 app 持有，靠层级和尺寸识别。
     static func isCandidate(layer: Int, bounds r: CGRect) -> Bool {
-        layer == 20 && (100...900).contains(r.width) && (20...400).contains(r.height)
+        layer == SystemIME.candidateLayer
+            && SystemIME.candidateWidths.contains(r.width) && SystemIME.candidateHeights.contains(r.height)
     }
 }

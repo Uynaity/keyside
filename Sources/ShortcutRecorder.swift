@@ -27,19 +27,6 @@ enum ShortcutRecorder {
     }
 }
 
-/// 显示对话框，关闭后把焦点还给原来的 app。
-@discardableResult
-func runReturningFocus(_ alert: NSAlert) -> NSApplication.ModalResponse {
-    let previous = NSWorkspace.shared.frontmostApplication
-    NSApp.activate()
-    let response = alert.runModal()
-    if let previous, previous.processIdentifier != getpid() {
-        NSApp.yieldActivation(to: previous)
-        previous.activate()
-    }
-    return response
-}
-
 final class RecorderField: NSView {
     private(set) var shortcut: Shortcut
     var onChange: ((Shortcut) -> Void)?
@@ -59,7 +46,7 @@ final class RecorderField: NSView {
         }
         refresh()
     }
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("不从 nib 加载") }
 
     override var acceptsFirstResponder: Bool { true }
 

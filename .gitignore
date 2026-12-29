@@ -1,6 +1,5 @@
 .DS_Store
 build/
 logs/
-probe/CaretProbe.app/
 # 1024 像素的单张渲染图，可由 design/Keyside.icon 重新生成
 design/preview/[A-Z]*.png

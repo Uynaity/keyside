@@ -4,5 +4,5 @@ set -e
 cd "$(dirname "$0")"
 source ./toolchain.sh
 mkdir -p build
-swiftc $SWIFT_FLAGS ${$(ls Sources/*.swift):#Sources/main.swift} Tests/main.swift -o build/tests
+swiftc $SWIFT_FLAGS -target $(uname -m)-apple-macosx$MIN_MACOS ${$(ls Sources/*.swift):#Sources/main.swift} Tests/main.swift -o build/tests
 ./build/tests "$@"

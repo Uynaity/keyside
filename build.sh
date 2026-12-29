@@ -2,7 +2,7 @@
 # 编译出 build/Keyside.app（中文系统里显示为“键畔”），只需要命令行工具。
 # 改过 design/Keyside.icon 后，先用 Xcode 重新生成 design/ 里的 Assets.car 和 Keyside.icns：
 #   xcrun actool design/Keyside.icon --compile design --app-icon Keyside --platform macosx \
-#     --minimum-deployment-target <toolchain.sh 里的 MIN_MACOS> --output-partial-info-plist /dev/null
+#     --minimum-deployment-target 14.0 --output-partial-info-plist /dev/null
 set -e
 cd "$(dirname "$0")"
 source ./toolchain.sh
@@ -29,7 +29,14 @@ cat > $A/Contents/Info.plist <<P
 <key>LSUIElement</key><true/>
 </dict></plist>
 P
-swiftc -O $SWIFT_FLAGS Sources/*.swift -o $A/Contents/MacOS/Keyside
+# Apple 芯片和 Intel 各编译一份，再合成通用版本
+PARTS=()
+for arch in $ARCHS; do
+  swiftc -O $SWIFT_FLAGS -target $arch-apple-macosx$MIN_MACOS Sources/*.swift -o build/Keyside-$arch
+  PARTS+=build/Keyside-$arch
+done
+lipo -create $PARTS -output $A/Contents/MacOS/Keyside
+rm $PARTS
 # 有本机证书就用它签名，辅助功能授权在重新编译后仍然有效；没有则用临时签名，每次都要重新授权。
 # 证书名可以用环境变量 SIGN_ID 指定。
 ID=${SIGN_ID:-Shuangpin Local Signing}

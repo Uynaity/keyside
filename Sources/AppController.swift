@@ -40,6 +40,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         tracker.onSnapshot = { [weak self] in self?.received($0) }
+        tracker.isNeeded = { [weak self] in self?.model.needsTracking ?? false }
         inputSource.onChange = { [weak self] in self?.inputSourceChanged() }
         inputSource.start()
         // 鼠标事件不需要额外权限
@@ -77,7 +78,6 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.appSwitched()
         setTarget(nil)
         model.isShuangpin = InputSourceMonitor.isShuangpin
-        updateElectronPolicy()
         if let frontApp { tracker.attach(to: frontApp) }
         update()
     }
@@ -88,6 +88,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func toggle() {
+        if !model.needsTracking {
+            // 之前没有跟踪，记着的输入目标可能已经过时。先等新的焦点，免得悬浮窗先出现在别处再跳过来
+            setTarget(nil)
+            if isTrusted { waitForFocus() }
+        }
         model.hotKeyPressed()
         modelChanged()
     }
@@ -99,33 +104,24 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func modelChanged() {
-        updateElectronPolicy()   // refresh 会用到，所以先更新
         tracker.refresh()
         update()
     }
 
     private func received(_ snapshot: FocusSnapshot) {
-        guard snapshot.pid == frontPID else { return }
+        guard snapshot.pid == frontPID, model.needsTracking else { return }
         session.focus = snapshot
         update()
     }
 
     @objc private func screensChanged() { placed = nil; update() }
 
-    /// 拿不到光标的 app 里，点击的位置就是光标所在行。
     private func mouseUp() {
         session.isDragging = false
-        let mouse = NSEvent.mouseLocation
-        if let frontPID, let focus = session.focus, focus.caret == nil,
-           let control = focus.control.map(flip), control.contains(mouse) {
-            rowMemory.remember(Placement.row(at: mouse), in: session.hostWindow, for: frontPID)
-        }
+        session.click = NSEvent.mouseLocation
+        guard model.needsTracking else { return }
         tracker.refresh()
         update()
-    }
-
-    private func updateElectronPolicy() {
-        tracker.enablesElectron = model.isForced || model.isAutoArmed
     }
 
     private func tick() {
@@ -158,19 +154,32 @@ final class AppController: NSObject, NSApplicationDelegate {
     // MARK: 判断输入目标
 
     private func update() {
+        if model.needsTracking { track() }
+        if !model.needsTracking { stopTracking() }   // 跟踪时发现输入目标变了，手动展示也会随之结束
+        updateTimer()
+    }
+
+    /// 输入目标留着不清，这样切走双拼再切回来，临时隐藏仍然有效。
+    private func stopTracking() {
+        session = AppSession(click: session.click)
+        pendingLoss?.cancel()
+        pendingLoss = nil
+        render(Anchors(), hidden: true)
+    }
+
+    private func track() {
         let scan = frontPID.map(WindowScanner.scan)
-        let candidate = model.isShuangpin || model.isForced ? scan?.candidate : nil
+        let candidate = scan?.candidate.map(flip)
         let windows = scan?.windows.mapValues(flip) ?? [:]
 
         resolveTarget(hasCandidate: candidate != nil)
         trackDragging(windows)
-        let anchors = locateAnchors(candidate: candidate.map(flip), windows: Array(windows.values))
+        let anchors = locateAnchors(candidate: candidate, windows: Array(windows.values))
 
         // 光标滚出窗口也算消失
         let scrolledOut = anchors.caret.map { c in !windows.isEmpty && !windows.values.contains { $0.intersects(c) } } ?? false
         // 焦点短暂丢失的过渡期内保持原样，不移动也不重新出现
         if pendingLoss == nil || session.isDragging { render(anchors, hidden: session.isDragging || scrolledOut) }
-        updateTimer()
     }
 
     /// 焦点元素可编辑，或者在它上面出现过候选词窗口，就是输入目标。
@@ -195,7 +204,11 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     /// 焦点短暂丢失（例如打开菜单）时先等一下，避免闪烁
     private func targetLost() {
-        guard targetKey != nil, pendingLoss == nil else { return }
+        if targetKey != nil, pendingLoss == nil { waitForFocus() }
+    }
+
+    /// 等一小会儿，期间悬浮窗保持原样。仍然没有输入目标才算真的没有。
+    private func waitForFocus() {
         let work = DispatchWorkItem { [weak self] in
             self?.pendingLoss = nil
             self?.setTarget(nil)
@@ -227,9 +240,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func locateAnchors(candidate: CGRect?, windows: [CGRect]) -> Anchors {
         var anchors = Anchors(caret: session.focus?.caret.map(flip), control: session.focus?.control.map(flip), candidate: candidate)
         let host = WindowScanner.host(of: anchors.reference, in: windows)
-        session.hostWindow = host
         anchors.window = host
         if let frontPID {
+            // 拿不到光标的 app 里，点击的位置就是光标所在行。还没读到焦点时先留着
+            if let focus = session.focus, let click = session.click {
+                if focus.caret == nil, anchors.control?.contains(click) == true {
+                    rowMemory.remember(Placement.row(at: click), in: host, for: frontPID)
+                }
+                session.click = nil
+            }
             if let row = anchors.row { rowMemory.remember(row, in: host, for: frontPID) }
             anchors.remembered = rowMemory.row(in: host, for: frontPID)
         }
@@ -312,7 +331,7 @@ private struct AppSession {
     var focus: FocusSnapshot?
     var typedInto: TargetKey?   // 识别不到输入目标、但出现过候选词窗口的焦点元素
     var windows: [Int: CGRect] = [:]
-    var hostWindow: CGRect?
+    var click: CGPoint?         // 还没处理的点击位置
     var isDragging = false
 }
 

@@ -78,6 +78,10 @@ m = model(.manual, target: nil); m.hotKeyPressed(); m.setTarget(5)
 check(m.isVisible, "没有目标时展示，点进输入控件后保留")
 m.appSwitched()
 check(!m.isVisible, "切换 app 后隐藏")
+check(model(target: nil).needsTracking && !model(shuangpin: false).needsTracking && !model(.manual).needsTracking,
+      "只有自动模式下用双拼时才在后台跟踪")
+m = model(.manual, shuangpin: false); m.hotKeyPressed()
+check(m.needsTracking, "手动展示期间也要跟踪")
 
 // MARK: 位置计算（AppKit 坐标，y 轴向上）
 

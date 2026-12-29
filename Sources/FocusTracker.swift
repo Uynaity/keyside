@@ -15,20 +15,28 @@ struct FocusSnapshot {
 /// 用辅助功能 API 跟踪前台 app 的焦点元素。AX 调用都在专用队列上，结果回到主线程。
 final class FocusTracker {
     var onSnapshot: ((FocusSnapshot) -> Void)?
-    /// 是否允许为 Electron app 打开界面元素（只在需要时打开，减少对目标 app 的影响）
-    var enablesElectron = false
+    /// 不需要时不读焦点，也不为 Electron app 打开界面元素，减少对目标 app 的影响。在主线程调用。
+    var isNeeded: () -> Bool = { true }
 
     private let queue = DispatchQueue(label: "focus-tracker")
     private var pid: pid_t = 0                 // 主线程
     private var isElectron = false             // 主线程
     private var reportsContainer = false       // 主线程，见 containerFocusApps
-    private var containerText: (root: AXUIElement, text: AXUIElement)?   // 专用队列：当前容器里真正的正文元素
+    private var containerSearch: ContainerSearch?   // 专用队列
     private var isRefreshing = false, needsRefresh = false
     private var observer: AXObserver?
     private var enabledPIDs = Set<pid_t>()     // 主线程，退出时还原
 
     /// 有时把焦点报成外层容器、而不是正文元素的 app
     private static let containerFocusApps: Set = ["com.microsoft.Word"]
+    private static let searchInterval: TimeInterval = 2
+
+    /// 上次在容器里找正文元素的结果，没找到也记下来，避免反复搜索拖慢目标 app。
+    private struct ContainerSearch {
+        let root: AXUIElement
+        let text: AXUIElement?
+        let date = Date()
+    }
 
     init() { AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25) }
 
@@ -46,12 +54,12 @@ final class FocusTracker {
     }
 
     func refresh() {
-        guard pid != 0, AccessibilityPermission.isGranted else { return }
+        guard pid != 0, isNeeded(), AccessibilityPermission.isGranted else { return }
         if isRefreshing { needsRefresh = true; return }
         isRefreshing = true
         let pid = pid, reportsContainer = reportsContainer
         // 要排在读取之前，两者在同一个串行队列上
-        if isElectron, enablesElectron, enabledPIDs.insert(pid).inserted { exposeElements(of: pid) }
+        if isElectron, enabledPIDs.insert(pid).inserted { exposeElements(of: pid) }
         queue.async { [self] in   // 与 app 同生命周期
             let snapshot = reportsContainer ? readThroughContainer(pid: pid) : Self.read(pid: pid)
             DispatchQueue.main.async { [self] in
@@ -172,12 +180,13 @@ final class FocusTracker {
         s.control = Self.frame(root)
         func caretInText() -> CGRect? {
             // 同时开着多个文档时，不能用另一个窗口里的光标
-            guard let containerText, containerText.root == root else { return nil }
-            return Self.caret(containerText.text, control: Self.frame(containerText.text))
+            guard let search = containerSearch, search.root == root, let text = search.text else { return nil }
+            return Self.caret(text, control: Self.frame(text))
         }
         s.caret = caretInText()
-        if s.caret == nil {
-            containerText = Self.findText(under: root).map { (root, $0) }
+        let searchedRecently = containerSearch.map { $0.root == root && -$0.date.timeIntervalSinceNow < Self.searchInterval } ?? false
+        if s.caret == nil, !searchedRecently {
+            containerSearch = ContainerSearch(root: root, text: Self.findText(under: root))
             s.caret = caretInText()
         }
         return s

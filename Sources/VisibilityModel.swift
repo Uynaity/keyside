@@ -16,6 +16,8 @@ struct VisibilityModel {
     private var autoEligible: Bool { isAutoArmed && target != nil && !isSecure }
     private var autoVisible: Bool { autoEligible && target != dismissedTarget }
     var isVisible: Bool { isForced || autoVisible }
+    /// 是否有可能展示。不可能时不读焦点、不查窗口，减少后台开销。
+    var needsTracking: Bool { isForced || isAutoArmed }
 
     mutating func setTarget(_ new: Int?) {
         guard new != target else { return }

@@ -176,7 +176,7 @@ struct VisibilityModel {
 
 ### 5.2 监听焦点和光标
 
-1. 用 `NSWorkspace.didActivateApplicationNotification` 得知前台 app 改变。
+1. 用 `NSWorkspace.didActivateApplicationNotification` 得知前台 app 改变，并以通知附带的 app 为准。此时 `frontmostApplication` 可能还是上一个 app（微信切到 Claude 时实测到），用它会一直盯错 app。
 2. 为前台 app 创建 `AXObserver`，监听 `AXFocusedUIElementChanged`、`AXSelectedTextChanged`、`AXWindowMoved` 和 `AXWindowResized`。
 3. 焦点元素满足任一条件就视为输入目标：角色是 `AXTextField`、`AXTextArea` 或 `AXComboBox`；它的 `AXSelectedTextRange` 可写；或者它拥有焦点时出现过候选词窗口。
 4. 子角色为 `AXSecureTextField` 时视为密码框。

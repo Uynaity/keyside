@@ -17,7 +17,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var wasTrusted = AXIsProcessTrusted()
 
     // 当前 app 和焦点
-    private var frontApp: NSRunningApplication?
+    private(set) var frontApp: NSRunningApplication?
     private var focus: FocusSnapshot?
     private var typedInto: TargetKey?       // 识别不到输入目标、但出现过候选词窗口的焦点元素
     private var targetKey: TargetKey?
@@ -43,7 +43,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setUpMenu()
 
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            self, selector: #selector(appActivated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         tracker.onSnapshot = { [weak self] in self?.received($0) }
@@ -60,8 +60,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: 事件
 
-    @objc private func appActivated() {
-        frontApp = NSWorkspace.shared.frontmostApplication
+    @objc private func appActivated(_ notification: Notification? = nil) {
+        // 收到通知时 frontmostApplication 可能还是上一个 app，所以以通知里的为准
+        frontApp = notification?.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            ?? NSWorkspace.shared.frontmostApplication
         if frontApp?.processIdentifier == getpid() { frontApp = nil }   // 自己的对话框不算
         focus = nil
         typedInto = nil

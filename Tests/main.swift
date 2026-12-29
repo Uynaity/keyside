@@ -162,7 +162,11 @@ check(controller.panel.alphaValue == 1, "鼠标移开后恢复")
 pressHotKey()
 check(!controller.panel.isVisible, "再按一次后隐藏")
 pressHotKey()
-controller.perform(NSSelectorFromString("appActivated"))
+// 模拟切换瞬间：通知说的是访达，而 frontmostApplication 还是原来的 app
+let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")[0]
+controller.perform(NSSelectorFromString("appActivated:"), with: Notification(
+    name: NSWorkspace.didActivateApplicationNotification, userInfo: [NSWorkspace.applicationUserInfoKey: finder]))
+check(controller.frontApp == finder, "以通知里的 app 为准")
 check(!controller.panel.isVisible, "切换 app 后隐藏")
 check(HotKey(.standard) {} == nil, "快捷键被占用时返回 nil")
 

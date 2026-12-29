@@ -101,7 +101,7 @@ enum Placement {
     }
 
     /// 移动 origin，使该尺寸的矩形不越出屏幕
-    private static func clamp(_ p: CGPoint, size: CGSize, to screen: CGRect) -> CGPoint {
+    static func clamp(_ p: CGPoint, size: CGSize, to screen: CGRect) -> CGPoint {
         CGPoint(x: max(screen.minX, min(p.x, screen.maxX - size.width)),
                 y: max(screen.minY, min(p.y, screen.maxY - size.height)))
     }

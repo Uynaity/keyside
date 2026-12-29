@@ -30,6 +30,8 @@
 
 第 4 种情况在两种模式下都成立。例如自动模式下正在用全拼，按快捷键仍能看到键位图。没有输入目标时，再按一次或切换 app 就隐藏。
 
+**锁定**：点悬浮窗右下角的锁按钮，它就一直展示并停在原处，切换输入目标、输入法或 app 都不消失，按住任意位置可以拖动。再点一次解锁，回到上面的规则：该展示就回到光标旁，否则隐藏。锁定时按切换快捷键，会解锁并隐藏。锁定状态和位置不保存，重新打开 app 后是未锁定。
+
 ### 2.2 放在哪里
 
 先确定避让区，再选位置。
@@ -128,8 +130,8 @@ macOS 自带的自然码（设置里叫“常用”）也已核对：第 7.2 节
 - 三排错位与 MacBook 一致：第二排右移 0.25 键（12 pt），第三排右移 0.75 键（36 pt）。
 - 键帽左上角是字母（12 pt，次要色），右上角是声母（12 pt，强调色），下方是韵母（11 pt，中等字重，主要色），两个韵母分两行。
 - 背景是毛玻璃（`NSVisualEffectView`，`popover` 材质），模糊窗口后面的内容，跟随深浅色模式。系统开启“降低透明度”时自动变为不透明。引导窗口用同一种背景。
-- 除键帽外没有任何文字、标题或按钮。
-- 鼠标移到悬浮窗上时，整体变为 25% 不透明度，方便看清下面的内容，移开后恢复。点击仍然穿透。
+- 右下角的空位里有一个单色锁按钮（28×28 pt，次要色），未锁定时是开着的锁，锁定后是合上的锁。除此之外没有其他文字、标题或按钮。
+- 鼠标移到悬浮窗上时，整体变为 25% 不透明度，方便看清下面的内容，移开后恢复。点击仍然穿透。移到锁按钮上时恢复不透明，可以点击。锁定后不变淡，也不穿透。
 
 尺寸不能按实体键盘 1:1，在当前分辨率（1800×1169 pt）下那会占约六成屏宽。现在的尺寸约占 28%。
 
@@ -179,17 +181,19 @@ struct VisibilityModel {
     var isSecure: Bool
     var dismissedTarget: TargetID? // 被临时隐藏的输入目标
     var isForced: Bool             // 手动展示中
+    var isLocked: Bool             // 锁定中
 
     var autoVisible: Bool {
         mode == .auto && target != nil && isShuangpin
             && !isSecure && target != dismissedTarget
     }
-    var isVisible: Bool { isForced || autoVisible }
+    var isVisible: Bool { isLocked || isForced || autoVisible }
 }
 ```
 
 - 输入目标改变时，清空 `dismissedTarget` 和 `isForced`。从“没有目标”变为“有目标”时例外，保留 `isForced`，把悬浮窗移到新目标旁。
 - 切换 app 时，清空 `isForced`。
+- `isLocked` 只由锁按钮和切换快捷键改变。锁定期间不重新选位置，只在显示器变化后把悬浮窗移回屏幕内。
 - 焦点短暂丢失（例如打开菜单）会造成闪烁，所以丢失后等 150 ms 再确认。
 
 ## 5. 关键实现
@@ -199,7 +203,8 @@ struct VisibilityModel {
 用 `NSPanel`，样式为 `[.borderless, .nonactivatingPanel]`，并设置：
 
 - `level = .floating`，低于输入法候选词窗口，重叠时候选词仍在上面
-- `ignoresMouseEvents = true`，点击穿透。因此收不到鼠标进出事件，悬停变淡靠全局监听鼠标移动实现，只在展示期间监听，不需要额外权限
+- `ignoresMouseEvents = true`，点击穿透。因此收不到鼠标进出事件，悬停变淡靠全局监听鼠标移动实现，只在展示期间监听，不需要额外权限。鼠标移到锁按钮上或锁定后改为 `false`，这时全局监听收不到悬浮窗上的移动，由内容视图的 `NSTrackingArea` 接替
+- 锁定后的拖动用 `performDrag(with:)`，同样不获取焦点
 - `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]`
 - 用 `orderFrontRegardless()` 显示，不调用 `makeKeyAndOrderFront`，也不激活 app
 
@@ -325,7 +330,7 @@ Electron app 默认不暴露界面元素，要先把 app 元素的 `AXManualAcce
 
 ### 7.1 单元测试
 
-- `VisibilityModel`：2.1 的两种模式、快捷键的四种情况、目标改变和切换 app 时的清理，以及何时需要跟踪焦点。
+- `VisibilityModel`：2.1 的两种模式、快捷键的四种情况、锁定、目标改变和切换 app 时的清理，以及何时需要跟踪焦点。
 - `Placement`：上方放得下、上方放不下、屏幕底部的聊天输入控件、大编辑区、四边都放不下、外接显示器在主屏左侧（坐标为负）。
 - `Shortcut`：显示名、可用性检查、保存和读取，以及换快捷键时旧的被释放、失败时保留原来的。
 - `Onboarding`：有无授权时的步骤、返回、手动选方案和完成。
@@ -368,6 +373,9 @@ Electron app 默认不暴露界面元素，要先把 app 元素的 `AXManualAcce
 | 把鼠标移到键位图上 | 变为 25% 不透明度，移开后恢复 |
 | 点击键位图所在的位置 | 点击落到下面的窗口，焦点不变 |
 | 在全屏 app 里打字 | 键位图正常显示在上面 |
+| 点锁按钮，再切换输入控件、输入法和 app | 键位图一直在原处，点锁时前台 app 不变 |
+| 锁定后按住键位图拖动 | 键位图跟着移动，松开后停在新位置，焦点不变 |
+| 在有输入目标时解锁 | 键位图回到光标旁 |
 
 ## 8. 风险
 

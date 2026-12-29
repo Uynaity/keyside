@@ -10,13 +10,14 @@ struct VisibilityModel {
     private(set) var target: Int?
     private(set) var dismissedTarget: Int?   // 被临时隐藏的输入目标
     private(set) var isForced = false        // 手动展示中
+    var isLocked = false                     // 锁定后一直展示，不受输入目标、输入法和切换 app 影响
 
     /// 自动模式下正在用双拼：一有输入目标就要展示
     var isAutoArmed: Bool { mode == .auto && isShuangpin }
     private var autoEligible: Bool { isAutoArmed && target != nil && !isSecure }
     private var autoVisible: Bool { autoEligible && target != dismissedTarget }
-    var isVisible: Bool { isForced || autoVisible }
-    /// 是否有可能展示。不可能时不读焦点、不查窗口，减少后台开销。
+    var isVisible: Bool { isLocked || isForced || autoVisible }
+    /// 是否需要知道输入目标。不需要时不读焦点、不查窗口，减少后台开销。锁定时位置固定，所以锁定本身不需要。
     var needsTracking: Bool { isForced || isAutoArmed }
 
     mutating func setTarget(_ new: Int?) {
@@ -32,6 +33,7 @@ struct VisibilityModel {
         if isVisible {
             if autoVisible { dismissedTarget = target }
             isForced = false
+            isLocked = false
         } else if autoEligible {
             dismissedTarget = nil
         } else {

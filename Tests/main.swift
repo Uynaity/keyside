@@ -102,6 +102,13 @@ check(model(target: nil).needsTracking && !model(shuangpin: false).needsTracking
       "只有自动模式下用双拼时才在后台跟踪")
 m = model(.manual, shuangpin: false); m.hotKeyPressed()
 check(m.needsTracking, "手动展示期间也要跟踪")
+m = model(shuangpin: false); m.hotKeyPressed(); m.isLocked = true
+m.setTarget(2); m.setTarget(nil); m.appSwitched()
+check(m.isVisible && !m.needsTracking, "锁定后切换输入目标和 app 都不消失，也不用跟踪")
+m.isLocked = false
+check(!m.isVisible, "解锁后恢复原来的规则")
+m = model(); m.isLocked = true; m.hotKeyPressed()
+check(!m.isVisible && !m.isLocked, "锁定时按快捷键：解锁并隐藏")
 
 // MARK: 位置计算（AppKit 坐标，y 轴向上）
 
@@ -235,6 +242,30 @@ controller.perform(NSSelectorFromString("appActivated:"), with: Notification(
     name: NSWorkspace.didActivateApplicationNotification, userInfo: [NSWorkspace.applicationUserInfoKey: finder]))
 check(controller.frontApp == finder, "以通知里的 app 为准")
 check(!controller.panel.isVisible, "切换 app 后隐藏")
+
+// 锁定
+let panel = controller.panel
+pressHotKey()
+let lockCenter = panel.convertToScreen(panel.lockButton.frame).center
+panel.updateHover(mouse: lockCenter)
+check(!panel.ignoresMouseEvents, "鼠标在锁按钮上时接收点击")
+check(panel.contentView!.trackingAreas.count == 1, "接收点击时由跟踪区发现鼠标移开")
+panel.updateHover(mouse: panel.frame.center)
+check(panel.ignoresMouseEvents, "移开锁按钮后恢复穿透")
+panel.lockButton.performClick(nil)
+panel.updateHover(mouse: panel.frame.center); spin(0.4)
+check(panel.isLocked && !panel.ignoresMouseEvents && panel.alphaValue == 1, "锁定后整个悬浮窗可拖动，不变淡")
+panel.setFrameOrigin(CGPoint(x: 300, y: 300))
+controller.perform(NSSelectorFromString("appActivated:"), with: Notification(
+    name: NSWorkspace.didActivateApplicationNotification, userInfo: [NSWorkspace.applicationUserInfoKey: finder]))
+spin(0.5)
+check(panel.isVisible && panel.frame.origin == CGPoint(x: 300, y: 300), "锁定后切换 app 不消失，停在拖到的位置")
+panel.setFrameOrigin(CGPoint(x: -9000, y: -9000))
+controller.perform(NSSelectorFromString("screensChanged"))
+check(NSScreen.screens.contains { $0.visibleFrame.contains(panel.frame) }, "显示器变化后锁定的悬浮窗仍在屏幕内")
+pressHotKey()
+check(!panel.isVisible && !panel.isLocked, "锁定时按快捷键解锁并隐藏")
+
 check(HotKey(.standard) {} == nil, "快捷键被占用时返回 nil")
 
 layout = 2; pressHotKey()

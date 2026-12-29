@@ -44,6 +44,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         tracker.onSnapshot = { [weak self] in self?.received($0) }
         tracker.isNeeded = { [weak self] in self?.model.needsTracking ?? false }
+        panel.onToggleLock = { [weak self] in self?.toggleLock() }
         inputSource.onChange = { [weak self] in self?.inputSourceChanged() }
         inputSource.start()
         // 鼠标事件不需要额外权限
@@ -147,6 +148,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         modelChanged()
     }
 
+    private func toggleLock() {
+        model.isLocked.toggle()
+        modelChanged()
+    }
+
     private func modelChanged() {
         tracker.refresh()
         update()
@@ -158,7 +164,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         update()
     }
 
-    @objc private func screensChanged() { placed = nil; update() }
+    @objc private func screensChanged() {
+        placed = nil
+        // 锁定时不会重新选位置，显示器断开或分辨率变化后要保证还看得到
+        if model.isLocked, let screen = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            panel.setFrameOrigin(Placement.clamp(panel.frame.origin, size: panel.frame.size, to: screen))
+        }
+        update()
+    }
 
     private func mouseUp() {
         session.isDragging = false
@@ -185,7 +198,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// 只在需要时轮询：等候选词窗口出现、悬浮窗可见，或等用户授权。
     private func updateTimer() {
         let interval: TimeInterval?
-        if panel.isVisible || model.isAutoArmed { interval = 0.2 } else { interval = isTrusted ? nil : onboarding == nil ? 2 : 0.5 }
+        if model.isAutoArmed || panel.isVisible && model.needsTracking { interval = 0.2 } else { interval = isTrusted ? nil : onboarding == nil ? 2 : 0.5 }
         guard timer?.timeInterval != interval else { return }
         timer?.invalidate()
         timer = interval.map { interval in
@@ -199,6 +212,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     // MARK: 判断输入目标
 
     private func update() {
+        if panel.isLocked != model.isLocked {
+            panel.isLocked = model.isLocked
+            placed = nil   // 解锁后回到光标旁
+        }
         if model.needsTracking { track() }
         if !model.needsTracking { stopTracking() }   // 跟踪时发现输入目标变了，手动展示也会随之结束
         updateTimer()
@@ -303,6 +320,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     // MARK: 展示
 
     private func render(_ anchors: Anchors, hidden: Bool) {
+        if model.isLocked { return }   // 停在用户放的位置
         guard model.isVisible, !hidden else {
             panel.hide()
             placed = nil

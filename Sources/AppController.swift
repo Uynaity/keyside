@@ -3,7 +3,8 @@ import ApplicationServices
 
 /// 串起各个模块：收集事件，判断输入目标，决定展示、隐藏和位置。
 final class AppController: NSObject, NSApplicationDelegate {
-    let panel = OverlayPanel(scheme: .ziranma)
+    var systemLayout = { SystemIME.shuangpinLayout }   // 测试时替换
+    let panel = OverlayPanel(scheme: .system(SystemIME.shuangpinLayout))
     var model = VisibilityModel(mode: .load())
     var promptsForPermission = true   // 测试时关掉
     var showError: (String, String) -> Void = showAlert
@@ -78,16 +79,27 @@ final class AppController: NSObject, NSApplicationDelegate {
         model.appSwitched()
         setTarget(nil)
         model.isShuangpin = InputSourceMonitor.isShuangpin
+        syncScheme()
         if let frontApp { tracker.attach(to: frontApp) }
         update()
     }
 
     private func inputSourceChanged() {
         model.isShuangpin = InputSourceMonitor.isShuangpin
+        syncScheme()
         modelChanged()
     }
 
+    /// 跟随系统设置里选的双拼布局。改设置要离开当前 app，所以在切换 app、切换输入法和按快捷键时读就够了。
+    private func syncScheme() {
+        let new = Scheme.system(systemLayout())
+        guard new != panel.scheme else { return }
+        panel.use(new)
+        placed = nil   // 尺寸可能变了，重新选位置
+    }
+
     private func toggle() {
+        syncScheme()
         if !model.needsTracking {
             // 之前没有跟踪，记着的输入目标可能已经过时。先等新的焦点，免得悬浮窗先出现在别处再跳过来
             setTarget(nil)

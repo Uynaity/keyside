@@ -38,6 +38,26 @@ checkScheme(.ziranma, "自然码", cases: """
 let ziranmaFinals = Scheme.ziranma.finals.values.flatMap { $0 }
 check(Set(ziranmaFinals).count == ziranmaFinals.count, "自然码：韵母没有重复")
 
+// 以下编码同样核对过系统引擎。微软的 ue 在 T 和 V 两个键上，这里不取
+checkScheme(.standard, "默认", cases: """
+    zhang ah chi ei shui vm niu nr jia jd guang gt lei lq xiong xs dian dw kuai kc lun ln miao mz \
+    xue xm nü nv duan dp ting ty
+    """)
+checkScheme(.microsoft, "微软", cases: "shui uv zhong vs chang ih niu nq duan dr ting t; lun lp nü ny guai gy lei lz liang ld dian dm")
+checkScheme(.xiaohe, "小鹤", cases: """
+    shui uv zhong vs niu nq lei lw duan dr lun ly xie xp hai hd ting tk liang ll jia jx kou kz hao hc \
+    lin lb miao mn dian dm xue xt
+    """)
+checkScheme(.pinyinJiajia, "拼音加加", cases: """
+    zhong vy chang ug shui iv ting tq lei lw men mr leng lt dou dp hai hs hao hd san sf liang lh \
+    dian dj miao mk lin ll lun lz kuai kx duan dc gua gb niu nn xie xm
+    """)
+checkScheme(.sogou, "搜狗", cases: "shui uv zhong vs niu nq ting t; nü ny guai gy xue xt lei lz jia jw")
+let layouts: [Scheme] = [1, 2, 4, 5, 6, 7].map { .system($0) }
+check(layouts == [.standard, .microsoft, .xiaohe, .ziranma, .pinyinJiajia, .sogou]
+      && Scheme.system(nil) == .standard && Scheme.system(99) == .standard, "系统的布局编号对应到方案")
+check(layouts.allSatisfy { Keymap($0).rows.flatMap(\.keycaps).allSatisfy { $0.finals.count <= 2 } }, "每个键帽最多两行韵母")
+
 let keymap = Keymap(.ziranma)
 check(keymap.rows.flatMap(\.keycaps).count == 26 && keymap.columns == 10, "不用分号键的方案只画 26 个键帽")
 let withSemicolon = Keymap(Scheme(initials: [:], finals: [";": ["ing"]]))
@@ -177,6 +197,8 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = AppController()
 controller.promptsForPermission = false
+var layout = 5   // 不受本机设置影响
+controller.systemLayout = { layout }
 // 测试不进入 app.run()，系统不会发启动通知，所以直接调用
 controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 // 测试期间用户可能切换 app，这会按设计取消手动展示，所以不接收真实的切换通知
@@ -214,6 +236,13 @@ controller.perform(NSSelectorFromString("appActivated:"), with: Notification(
 check(controller.frontApp == finder, "以通知里的 app 为准")
 check(!controller.panel.isVisible, "切换 app 后隐藏")
 check(HotKey(.standard) {} == nil, "快捷键被占用时返回 nil")
+
+layout = 2; pressHotKey()
+check(controller.panel.scheme == .microsoft && controller.panel.frame.width == 508
+      && controller.panel.contentView!.frame.width == 508, "系统改用微软双拼后换图，并为分号键加宽")
+layout = 5; pressHotKey(); pressHotKey()
+check(controller.panel.scheme == .ziranma && controller.panel.frame.width == 496, "改回后恢复")
+pressHotKey()
 
 // MARK: 菜单
 

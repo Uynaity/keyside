@@ -22,7 +22,10 @@ struct Keymap {
             // 字母键总是展示；分号键只在方案用到它时展示（例如微软双拼）
             let shown = keys.filter { $0.isLetter || scheme.finals[$0] != nil }
             return Row(offset: offset, keycaps: shown.map {
-                Keycap(key: $0, initial: scheme.initials[$0], finals: scheme.finals[$0] ?? [])
+                var finals = scheme.finals[$0] ?? []
+                // 键帽只放得下两行。üe 在 j、q、x、y 后写作 ue，三个韵母时只标 ue
+                if finals.count > 2 { finals.removeAll { $0 == "üe" } }
+                return Keycap(key: $0, initial: scheme.initials[$0], finals: finals)
             })
         }
     }

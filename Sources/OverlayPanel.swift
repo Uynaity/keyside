@@ -6,8 +6,10 @@ final class OverlayPanel: NSPanel {
     static let hoverOpacity: CGFloat = 0.25
     private var isFaded = false
     private var mouseMonitor: Any?
+    private(set) var scheme: Scheme
 
     init(scheme: Scheme) {
+        self.scheme = scheme
         let view = KeymapView(keymap: Keymap(scheme))
         super.init(contentRect: CGRect(origin: .zero, size: view.size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -19,6 +21,15 @@ final class OverlayPanel: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         contentView = NSHostingView(rootView: view)
+    }
+
+    /// 换方案时重画键位图。用到分号键的方案更宽。
+    func use(_ new: Scheme) {
+        guard new != scheme else { return }
+        scheme = new
+        let view = KeymapView(keymap: Keymap(new))
+        (contentView as? NSHostingView<KeymapView>)?.rootView = view
+        setContentSize(view.size)
     }
 
     override var canBecomeKey: Bool { false }

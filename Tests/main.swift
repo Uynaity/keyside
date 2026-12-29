@@ -127,6 +127,20 @@ check(!WindowScanner.isCandidate(layer: 20, bounds: CGRect(x: 0, y: 0, width: 18
 let chromeMain = CGRect(x: 0, y: 0, width: 1733, height: 1130), dropdown = CGRect(x: 207, y: 727, width: 1319, height: 418)
 check(WindowScanner.host(of: CGRect(x: 279, y: 1095, width: 10, height: 24), in: [dropdown, chromeMain]) == chromeMain, "Chrome 的下拉建议不算换窗口")
 
+// MARK: 识别 Electron app
+
+func bundle(_ info: [String: Any]) -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).app")
+    try! FileManager.default.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+    try! PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        .write(to: url.appendingPathComponent("Contents/Info.plist"))
+    return url
+}
+let renamed = bundle(["ElectronAsarIntegrity": [String: Any]()]), native = bundle(["CFBundleName": "x"])
+check(FocusTracker.isElectron(renamed), "框架改了名的 Electron app（ChatGPT）也能认出")
+check(!FocusTracker.isElectron(native), "普通 app 不当作 Electron")
+for url in [renamed, native] { try! FileManager.default.removeItem(at: url) }
+
 // MARK: 行为
 
 let app = NSApplication.shared

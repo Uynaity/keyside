@@ -34,9 +34,7 @@ final class FocusTracker {
     func attach(to app: NSRunningApplication) {
         detach()
         pid = app.processIdentifier
-        isElectron = app.bundleURL.map {
-            FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
-        } ?? false
+        isElectron = app.bundleURL.map(Self.isElectron) ?? false
         isWord = app.bundleIdentifier == "com.microsoft.Word"
         guard AXIsProcessTrusted() else { return }
         observe(pid: pid, attempt: 1)
@@ -56,8 +54,10 @@ final class FocusTracker {
         isRefreshing = true
         let pid = pid, isWord = isWord
         if isElectron, enablesElectron, enabledPIDs.insert(pid).inserted {
-            queue.async { Self.setManualAccessibility(pid, true) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refresh() }
+            queue.async { Self.setElementsExposed(pid, true) }
+            for delay in [1, 2.5, 4] {   // ChatGPT 要过两三秒才给出界面元素
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.refresh() }
+            }
         }
         queue.async { [self] in   // 与 app 同生命周期
             let snapshot = isWord ? readWord(pid: pid) : Self.read(pid: pid)
@@ -71,7 +71,7 @@ final class FocusTracker {
 
     func restoreElectronApps() {
         let pids = enabledPIDs
-        queue.sync { pids.forEach { Self.setManualAccessibility($0, false) } }
+        queue.sync { pids.forEach { Self.setElementsExposed($0, false) } }
     }
 
     private func detach() {
@@ -111,9 +111,18 @@ final class FocusTracker {
 
     // MARK: AX 读取（专用队列）
 
-    private static func setManualAccessibility(_ pid: pid_t, _ on: Bool) {
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString,
-                                     on ? kCFBooleanTrue : kCFBooleanFalse)
+    /// ChatGPT 把框架改了名，所以再看 Electron 打包时写进 Info.plist 的键。
+    static func isElectron(_ bundle: URL) -> Bool {
+        FileManager.default.fileExists(atPath: bundle.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+            || Bundle(url: bundle)?.object(forInfoDictionaryKey: "ElectronAsarIntegrity") != nil
+    }
+
+    private static func setElementsExposed(_ pid: pid_t, _ on: Bool) {
+        let app = AXUIElementCreateApplication(pid), value = on ? kCFBooleanTrue! : kCFBooleanFalse!
+        // ChatGPT 的内核不支持第一个开关，只认 Chromium 自带的这个；它即使生效也返回错误码
+        if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, value) == .attributeUnsupported {
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, value)
+        }
     }
 
     private static func read(pid: pid_t) -> FocusSnapshot {

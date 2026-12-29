@@ -348,9 +348,17 @@ func snapshot(_ view: NSView, to path: String) {
 }
 if let dir = CommandLine.arguments.dropFirst().first {
     for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        controller.panel.appearance = NSAppearance(named: appearance)
-        controller.panel.contentView!.layoutSubtreeIfNeeded()
-        snapshot(controller.panel.contentView!, to: "\(dir)/keymap-\(name).png")
+        // 离屏绘制拍不到毛玻璃，用纯色背景的键位图
+        let keymap = KeymapView(keymap: Keymap(.ziranma), isFrosted: false)
+        // 放进窗口里才会按屏幕的分辨率绘制
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: keymap.size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = NSHostingView(rootView: keymap)
+        window.contentView!.layoutSubtreeIfNeeded()
+        snapshot(window.contentView!, to: "\(dir)/keymap-\(name).png")
     }
 
     for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {

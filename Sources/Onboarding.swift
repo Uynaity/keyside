@@ -127,6 +127,7 @@ struct OnboardingView: View {
         .animation(.smooth(duration: 0.35), value: state.index)
         .animation(.smooth(duration: 0.35), value: state.isTrusted)
         .frame(width: Self.size.width, height: Self.size.height)
+        .background(FrostedGlass())
     }
 
     @ViewBuilder private var page: some View {

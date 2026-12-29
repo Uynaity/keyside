@@ -6,7 +6,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     var systemLayout = { SystemIME.shuangpinLayout }   // 测试时替换
     let panel = OverlayPanel(scheme: .system(SystemIME.shuangpinLayout))
     var model = VisibilityModel(mode: .load())
-    var promptsForPermission = true   // 测试时关掉
+    var guidesUser = true   // 首次引导和授权提示，测试时关掉
     var showError: (String, String) -> Void = showAlert
     private(set) var hotKey: HotKey?
     private(set) var shortcut = Shortcut.load()
@@ -14,7 +14,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     private let tracker = FocusTracker()
     private let inputSource = InputSourceMonitor()
     private let diagnostics = Diagnostics()
+    private(set) var layout = Scheme.loadLayout()   // 用户选的双拼布局，nil 表示跟随系统
     private var menu: StatusMenu?
+    private var onboarding: OnboardingWindow?
     private var timer: Timer?
     private var tickCount = 0
     private var isTrusted = AccessibilityPermission.isGranted
@@ -47,8 +49,29 @@ final class AppController: NSObject, NSApplicationDelegate {
         // 鼠标事件不需要额外权限
         NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in self?.mouseUp() }
 
-        if promptsForPermission, !isTrusted, model.mode == .auto { AccessibilityPermission.request() }
+        if guidesUser {
+            if !Onboarding.isCompleted() {
+                showOnboarding()
+            } else if !isTrusted, model.mode == .auto {
+                AccessibilityPermission.request()
+            }
+        }
         appActivated()
+    }
+
+    /// 引导途中再次打开 app 时，把窗口带回来
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        onboarding?.bringToFront()
+        return true
+    }
+
+    private func showOnboarding() {
+        let state = Onboarding(isTrusted: isTrusted, systemLayout: systemLayout(), layout: layout) { [weak self] in self?.choose(layout: $0) }
+        onboarding = OnboardingWindow(state: state, readSystemLayout: systemLayout) { [weak self] in
+            self?.onboarding = nil
+            self?.updateTimer()
+        }
+        onboarding?.present()
     }
 
     func applicationWillTerminate(_ notification: Notification) { tracker.restoreElectronApps() }
@@ -58,11 +81,13 @@ final class AppController: NSObject, NSApplicationDelegate {
             currentState: { [unowned self] in   // 与 app 同生命周期
                 tick()   // 手动模式下没有定时器，打开菜单时补查授权状态
                 return StatusMenu.State(isPanelVisible: panel.isVisible, mode: model.mode, shortcut: shortcut,
-                                        isShortcutRegistered: hotKey != nil, isTrusted: isTrusted)
+                                        isShortcutRegistered: hotKey != nil, isTrusted: isTrusted,
+                                        layout: layout, systemLayout: systemLayout())
             },
             onToggle: { [weak self] in self?.toggle() },
             onToggleMode: { [weak self] in self?.toggleMode() },
-            onChangeShortcut: { [weak self] in self?.changeShortcut() })
+            onChangeShortcut: { [weak self] in self?.changeShortcut() },
+            onChooseLayout: { [weak self] in self?.choose(layout: $0) })
         menu?.showPermission(isTrusted: isTrusted)
     }
 
@@ -90,9 +115,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         modelChanged()
     }
 
-    /// 跟随系统设置里选的双拼布局。改设置要离开当前 app，所以在切换 app、切换输入法和按快捷键时读就够了。
+    func choose(layout new: Int?) {
+        layout = new
+        Scheme.saveLayout(new)
+        syncScheme()
+        update()
+    }
+
+    /// 用户没有手动选时，跟随系统设置里的双拼布局。改设置要离开当前 app，所以在切换 app、切换输入法和按快捷键时读就够了。
     private func syncScheme() {
-        let new = Scheme.system(systemLayout())
+        let new = Scheme.system(layout ?? systemLayout())
         guard new != panel.scheme else { return }
         panel.use(new)
         placed = nil   // 尺寸可能变了，重新选位置
@@ -143,6 +175,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             isTrusted = trusted
             session.focus = nil
             menu?.showPermission(isTrusted: trusted)
+            onboarding?.permissionChanged(isTrusted: trusted)
             if let frontApp { tracker.attach(to: frontApp) }
         }
         if panel.isVisible, tickCount % 2 == 0 { tracker.refresh() }   // 有些 app 不发通知
@@ -152,7 +185,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// 只在需要时轮询：等候选词窗口出现、悬浮窗可见，或等用户授权。
     private func updateTimer() {
         let interval: TimeInterval?
-        if panel.isVisible || model.isAutoArmed { interval = 0.2 } else { interval = isTrusted ? nil : 2 }
+        if panel.isVisible || model.isAutoArmed { interval = 0.2 } else { interval = isTrusted ? nil : onboarding == nil ? 2 : 0.5 }
         guard timer?.timeInterval != interval else { return }
         timer?.invalidate()
         timer = interval.map { interval in

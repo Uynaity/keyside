@@ -1,5 +1,7 @@
+import Foundation
+
 /// 一套双拼方案：每个键代表哪些声母和韵母。只有数据，不涉及键盘排列。
-/// 新增方案时在下面加一个静态值，接到 system(_:) 上，并在 Tests/main.swift 里用 checkScheme 核对。
+/// 新增方案时在下面加一个静态值，接到 system(_:) 和 layouts 上，并在 Tests/main.swift 里用 checkScheme 核对。
 struct Scheme: Equatable {
     let initials: [Character: String]   // 只列与字母不同的声母
     let finals: [Character: [String]]
@@ -17,6 +19,21 @@ extension Scheme {
         case 7: return .sogou
         default: return .standard
         }
+    }
+
+    /// 布局编号和名称，顺序与系统“双拼布局”菜单一致
+    static let layouts: [(id: Int, name: String)] = [
+        (1, "默认"), (7, "搜狗"), (6, "拼音加加"), (2, "微软"), (4, "小鹤"), (5, "自然码"),
+    ]
+    static func followSystemTitle(_ systemLayout: Int?) -> String {
+        "跟随系统（\(layouts.first { $0.id == systemLayout }?.name ?? layouts[0].name)）"
+    }
+
+    // 用户手动选的布局编号，nil 表示跟随系统
+    private static let defaultsKey = "schemeLayout"
+    static func loadLayout(from defaults: UserDefaults = .standard) -> Int? { defaults.object(forKey: defaultsKey) as? Int }
+    static func saveLayout(_ layout: Int?, to defaults: UserDefaults = .standard) {
+        if let layout { defaults.set(layout, forKey: defaultsKey) } else { defaults.removeObject(forKey: defaultsKey) }
     }
 
     /// 默认（与智能 ABC 相同）

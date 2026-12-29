@@ -11,7 +11,13 @@ enum AccessibilityPermission {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
-    static func openSettings() {
+    /// 系统的授权提示只弹一次，所以同时打开对应的设置页。
+    static func guide() {
+        request()
+        openSettings()
+    }
+
+    private static func openSettings() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility")!)
     }
 }

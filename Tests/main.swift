@@ -196,7 +196,7 @@ for url in [renamed, native] { try! FileManager.default.removeItem(at: url) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = AppController()
-controller.promptsForPermission = false
+controller.guidesUser = false
 var layout = 5   // 不受本机设置影响
 controller.systemLayout = { layout }
 // 测试不进入 app.run()，系统不会发启动通知，所以直接调用
@@ -242,23 +242,56 @@ check(controller.panel.scheme == .microsoft && controller.panel.frame.width == 5
       && controller.panel.contentView!.frame.width == 508, "系统改用微软双拼后换图，并为分号键加宽")
 layout = 5; pressHotKey(); pressHotKey()
 check(controller.panel.scheme == .ziranma && controller.panel.frame.width == 496, "改回后恢复")
+controller.choose(layout: 4)
+check(controller.panel.scheme == .xiaohe && Scheme.loadLayout() == 4, "手动选的方案优先于系统布局，立即生效并保存")
+controller.choose(layout: nil)
+check(controller.panel.scheme == .ziranma && Scheme.loadLayout() == nil, "改回跟随系统")
 pressHotKey()
+
+// MARK: 首次引导
+
+var chosen: [Int?] = []
+func makeOnboarding(trusted: Bool) -> Onboarding {
+    Onboarding(isTrusted: trusted, systemLayout: 4, layout: nil) { chosen.append($0) }
+}
+check(makeOnboarding(trusted: true).steps == [.welcome, .scheme], "已授权时跳过权限一步")
+let onboarding = makeOnboarding(trusted: false)
+check(onboarding.steps == [.welcome, .permission, .scheme] && onboarding.scheme == .xiaohe, "未授权时三步，默认用系统的方案")
+onboarding.next(); onboarding.next(); onboarding.back()
+check(onboarding.step == .permission, "可以返回上一步")
+onboarding.layout = 2
+check(onboarding.scheme == .microsoft && chosen == [2], "手动改方案后预览随之改变")
+var finished = false
+onboarding.onFinish = { finished = true }
+onboarding.next()
+check(!finished, "最后一步之前不算完成")
+onboarding.next()
+check(finished, "最后一步点按钮后完成")
+check(Set(Scheme.layouts.map(\.id)) == [1, 2, 4, 5, 6, 7], "可选的方案与系统布局一一对应")
+check(Scheme.followSystemTitle(4) == "跟随系统（小鹤）" && Scheme.followSystemTitle(nil) == "跟随系统（默认）", "标出系统当前的方案")
 
 // MARK: 菜单
 
-var menuState = StatusMenu.State(isPanelVisible: false, mode: .auto, shortcut: .standard, isShortcutRegistered: true, isTrusted: true)
+var menuState = StatusMenu.State(isPanelVisible: false, mode: .auto, shortcut: .standard, isShortcutRegistered: true, isTrusted: true,
+                                 layout: nil, systemLayout: 5)
 var clicks: [String] = []
 let statusMenu = StatusMenu(currentState: { menuState }, onToggle: { clicks.append("toggle") },
-                            onToggleMode: { clicks.append("mode") }, onChangeShortcut: { clicks.append("shortcut") })
+                            onToggleMode: { clicks.append("mode") }, onChangeShortcut: { clicks.append("shortcut") },
+                            onChooseLayout: { clicks.append("layout \($0 ?? 0)") })
 func openMenu() -> [NSMenuItem] {
     statusMenu.menuNeedsUpdate(statusMenu.menu)
     return statusMenu.menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }
 }
-check(openMenu().map(\.title) == ["显示键位图", "自动展示", "修改快捷键…", "开机启动", "退出"], "已授权时的菜单项")
+check(openMenu().map(\.title) == ["显示键位图", "自动展示", "双拼方案", "修改快捷键…", "开机启动", "退出"], "已授权时的菜单项")
 check(openMenu()[0].keyEquivalent == Shortcut.standard.menuKeyEquivalent && openMenu()[1].state == .on, "菜单标出快捷键和展示模式")
 for title in ["显示键位图", "自动展示", "修改快捷键…"] { statusMenu.menu.performActionForItem(at: statusMenu.menu.indexOfItem(withTitle: title)) }
 check(clicks == ["toggle", "mode", "shortcut"], "点击菜单项执行对应操作")
-menuState = .init(isPanelVisible: true, mode: .manual, shortcut: .standard, isShortcutRegistered: false, isTrusted: false)
+let schemeMenu = openMenu()[2].submenu!
+check(schemeMenu.items.filter { $0.state == .on }.map(\.title) == ["跟随系统（自然码）"], "菜单标出当前方案")
+schemeMenu.performActionForItem(at: schemeMenu.indexOfItem(withTitle: "小鹤"))
+check(clicks.last == "layout 4", "在菜单里改方案")
+menuState = .init(isPanelVisible: true, mode: .manual, shortcut: .standard, isShortcutRegistered: false, isTrusted: false,
+                  layout: nil, systemLayout: 5)
 check(openMenu()[0].title == "隐藏键位图（\(Shortcut.standard.display) 被占用）" && openMenu()[0].keyEquivalent.isEmpty, "快捷键被占用时写在菜单里")
 check(openMenu()[1].state == .off && openMenu().contains { $0.title.hasPrefix("授予辅助功能") }, "未授权时出现授权入口")
 
@@ -318,6 +351,18 @@ if let dir = CommandLine.arguments.dropFirst().first {
         controller.panel.appearance = NSAppearance(named: appearance)
         controller.panel.contentView!.layoutSubtreeIfNeeded()
         snapshot(controller.panel.contentView!, to: "\(dir)/keymap-\(name).png")
+    }
+
+    for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        let state = makeOnboarding(trusted: false)
+        let window = OnboardingWindow(state: state, readSystemLayout: { 4 }, onClose: {})
+        window.appearance = NSAppearance(named: appearance)
+        for page in ["welcome", "permission", "granted", "scheme"] {
+            if page == "granted" { state.isTrusted = true } else if page != "welcome" { state.next() }
+            spin(0.6)
+            snapshot(window.contentView!, to: "\(dir)/onboarding-\(page)-\(name).png")
+        }
+        check(window.contentView!.frame.size == OnboardingView.size, "引导窗口尺寸不随内容改变")
     }
 
     let (alert, field) = ShortcutRecorder.makeAlert(current: .standard)

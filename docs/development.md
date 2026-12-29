@@ -196,7 +196,7 @@ AX 调用可能被卡住的目标 app 拖慢。所有调用放在专用串行队
 5. 校验结果：高度大于 0，且与输入控件的边框相交。不通过就降级。有开发者反映 Electron app 会返回 [x 为 0、y 等于屏幕高度的错误坐标](https://developer.apple.com/forums/thread/708783)，这一步能拦住。
 6. AX 坐标以主屏幕左上角为原点、y 轴向下，AppKit 以左下角为原点、y 轴向上。换算为 `y = 主屏高度 - axY - 高度`，外接显示器也用主屏高度。
 
-Electron app 默认不暴露界面元素，要先把 app 元素的 `AXManualAccessibility` 设为 `true`。实测 Claude 和 VS Code 都需要这样做，设置后就能识别输入目标。ChatGPT 客户端不支持这个开关，改设 `AXEnhancedUserInterface`，它要过两三秒才生效，而且生效了也返回错误码。只对 Electron app（包内含 `Electron Framework`，或 `Info.plist` 里有 `ElectronAsarIntegrity`）、在切到简体双拼或手动展示时设置，退出本工具时还原为 `false`。这会略微增加目标 app 的开销。
+Electron app 默认不暴露界面元素，要先把 app 元素的 `AXManualAccessibility` 设为 `true`。实测 Claude 和 VS Code 都需要这样做，设置后就能识别输入目标。ChatGPT 客户端不支持这个开关，改设 `AXEnhancedUserInterface`，它要过两三秒才生效，而且生效了也返回错误码。app 刚启动的约半秒内设置会失败（-25204），1 秒后重试，直到它响应。只对 Electron app（包内含 `Electron Framework`，或 `Info.plist` 里有 `ElectronAsarIntegrity`）、在切到简体双拼或手动展示时设置，退出本工具时还原为 `false`。这会略微增加目标 app 的开销。
 
 ### 5.4 候选词窗口
 

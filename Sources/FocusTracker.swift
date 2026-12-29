@@ -54,9 +54,17 @@ final class FocusTracker {
         isRefreshing = true
         let pid = pid, isWord = isWord
         if isElectron, enablesElectron, enabledPIDs.insert(pid).inserted {
-            queue.async { Self.setElementsExposed(pid, true) }
-            for delay in [1, 2.5, 4] {   // ChatGPT 要过两三秒才给出界面元素
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.refresh() }
+            queue.async { [self] in
+                let responded = Self.setElementsExposed(pid, true)
+                DispatchQueue.main.async { [self] in
+                    // 有些 app 要过两三秒才给出界面元素；app 刚启动时还不响应，1 秒后重试
+                    for delay in responded ? [1, 2.5, 4] : [1] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
+                            if !responded { enabledPIDs.remove(pid) }
+                            if self.pid == pid { refresh() }
+                        }
+                    }
+                }
             }
         }
         queue.async { [self] in   // 与 app 同生命周期
@@ -117,12 +125,16 @@ final class FocusTracker {
             || Bundle(url: bundle)?.object(forInfoDictionaryKey: "ElectronAsarIntegrity") != nil
     }
 
-    private static func setElementsExposed(_ pid: pid_t, _ on: Bool) {
+    /// 返回 app 是否响应了请求。
+    @discardableResult
+    private static func setElementsExposed(_ pid: pid_t, _ on: Bool) -> Bool {
         let app = AXUIElementCreateApplication(pid), value = on ? kCFBooleanTrue! : kCFBooleanFalse!
         // ChatGPT 的内核不支持第一个开关，只认 Chromium 自带的这个；它即使生效也返回错误码
-        if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, value) == .attributeUnsupported {
-            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, value)
+        var result = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, value)
+        if result == .attributeUnsupported {
+            result = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, value)
         }
+        return result != .cannotComplete
     }
 
     private static func read(pid: pid_t) -> FocusSnapshot {

@@ -30,15 +30,17 @@ Mac 上的双拼键位提示，跟着光标走
 
 需要 macOS 14 或更高版本，支持 Apple 芯片和 Intel。目前只在 macOS 27、Apple 芯片上实测过。
 
-暂无安装包，请自行编译（需要 Swift 6，可用 `xcode-select --install` 安装）：
+1. 从 [Releases](https://github.com/Uynaity/keyside/releases/latest) 下载 `Keyside-1.0.zip`，解压后将 app 拖入“应用程序”文件夹。
+2. 打开它。安装包没有经过 Apple 公证，第一次会被 macOS 拦住：到“系统设置 → 隐私与安全性”，点“仍要打开”。macOS 14 上也可以右键点 app，选“打开”。
+3. 按引导完成设置。
+
+也可以自行编译（需要 Swift 6，可用 `xcode-select --install` 安装），生成的 app 在 `build/Keyside.app`：
 
 ```bash
 git clone https://github.com/Uynaity/keyside.git
 cd keyside
 ./build.sh
 ```
-
-将 `build/Keyside.app` 拖入“应用程序”文件夹，打开后按引导完成设置。
 
 ## 隐私
 
